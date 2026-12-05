@@ -367,69 +367,6 @@ static void voice_end(Voice* v) {
     v->amp_step = fade_out_step(v->amp);
 }
 
-static inline i32 voice_tick(Voice* v, u32 inc24) {
-    if (!v->active) return 0;
-    u32 fr = v->frac + (inc24 & 4095u);
-    i32 inc = (i32)(inc24 >> 12) + (i32)(fr >> 12);   // Q12 this frame, the rest carried: Q24 in all
-    v->frac = fr & 4095u;
-    if (v->amp != v->amp_to) {
-        if (v->amp < v->amp_to) {
-            u32 a = v->amp + v->amp_step;
-            v->amp = a > v->amp_to ? v->amp_to : a;
-        } else {
-            v->amp = v->amp - v->amp_to > v->amp_step ? v->amp - v->amp_step : v->amp_to;
-        }
-    }
-    if (v->amp == 0 && v->amp_to == 0) {
-        v->active = 0;
-        return 0;
-    }
-    const Break* b = v->b;
-    i32 len = (i32)b->len, i = v->pos >> 12;
-    if (i < 0 || i >= len) {
-        v->active = 0;
-        return 0;
-    }
-    i32 a = b->pcm[i];
-    i32 nx = i + 1 < len ? b->pcm[i + 1] : (v->wrap ? b->pcm[0] : a);
-    i32 s = a + (((nx - a) * (v->pos & 4095)) >> 12);
-    i32 out = s * (i32)(v->amp >> 8);                                   // Q15 x Q14
-    if (v->dir > 0) {
-        v->pos += inc;
-        if (v->pos >= v->hi) {
-            i32 w = v->hi - v->lo;
-            if (v->loop && w > inc) {
-                while (v->pos >= v->hi) v->pos -= w;
-            } else if (v->wrap) {
-                v->pos -= len << 12;
-                if (v->pos < 0 || v->pos >= v->hi) v->pos = 0;
-            } else {
-                v->pos = v->hi - 1;
-                voice_end(v);
-            }
-        }
-    } else {
-        v->pos -= inc;
-        if (v->pos < v->lo) {
-            i32 w = v->hi - v->lo;
-            if (v->loop && w > inc) {
-                while (v->pos < v->lo) v->pos += w;
-            } else {
-                v->pos = v->lo;
-                voice_end(v);
-            }
-        }
-    }
-    if (v->gate_left >= 0) {
-        v->gate_left -= inc;
-        if (v->gate_left <= 0) {
-            v->gate_left = -1;
-            voice_end(v);
-        }
-    }
-    return out;
-}
-
 #ifdef LOAF_TRACE
 void (*trace)(u32 frame, i32 slice, int rev, i32 at, u32 step) = 0;
 #endif
@@ -1018,7 +955,241 @@ static void filter_block(Engine& e) {
     e.f_coef = a + (((b - a) * (u32)f) >> 8);
 }
 
-void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
+// a voice over n frames at a steady speed, its samples (Q29) written into acc (add 0) or added to it: voice_tick's
+// arithmetic, frame for frame, with the voice's words in locals, so that nothing but the samples is read or written
+// inside the loop (on the unit the memory, not the arithmetic, is what a frame costs)
+template <int PER_FRAME>
+static void voice_run_t(Voice* vp, u32 inc24, const u32* __restrict incs, i32* __restrict acc, u32 n, int add) {
+    u32 k = 0;
+    if (vp->active) {
+        const i16* __restrict pcm = vp->b->pcm;
+        const i32 len = (i32)vp->b->len;
+        i32 pos = vp->pos, lo = vp->lo, hi = vp->hi, gl = vp->gate_left;
+        const i32 dir = vp->dir;
+        u32 frac = vp->frac, amp = vp->amp, amp_to = vp->amp_to, step = vp->amp_step;
+        const u32 loop = vp->loop, wrap = vp->wrap;
+        u32 incf = inc24 & 4095u;
+        i32 inci = (i32)(inc24 >> 12);
+        u32 active = 1;
+        for (; k < n; ++k) {
+            if (PER_FRAME) {
+                incf = incs[k] & 4095u;
+                inci = (i32)(incs[k] >> 12);
+            }
+            u32 fr = frac + incf;
+            i32 inc = inci + (i32)(fr >> 12);
+            frac = fr & 4095u;
+            if (amp != amp_to) {
+                if (amp < amp_to) {
+                    u32 a = amp + step;
+                    amp = a > amp_to ? amp_to : a;
+                } else {
+                    amp = amp - amp_to > step ? amp - step : amp_to;
+                }
+            }
+            if (amp == 0 && amp_to == 0) {
+                active = 0;
+                break;
+            }
+            i32 i = pos >> 12;
+            if (i < 0 || i >= len) {
+                active = 0;
+                break;
+            }
+            i32 a = pcm[i];
+            i32 nx = i + 1 < len ? pcm[i + 1] : (wrap ? pcm[0] : a);
+            i32 smp = a + (((nx - a) * (pos & 4095)) >> 12);
+            i32 out = smp * (i32)(amp >> 8);
+            if (add) acc[k] += out;
+            else acc[k] = out;
+            if (dir > 0) {
+                pos += inc;
+                if (pos >= hi) {
+                    i32 w = hi - lo;
+                    if (loop && w > inc) {
+                        while (pos >= hi) pos -= w;
+                    } else if (wrap) {
+                        pos -= len << 12;
+                        if (pos < 0 || pos >= hi) pos = 0;
+                    } else {
+                        pos = hi - 1;
+                        amp_to = 0;
+                        step = fade_out_step(amp);
+                    }
+                }
+            } else {
+                pos -= inc;
+                if (pos < lo) {
+                    i32 w = hi - lo;
+                    if (loop && w > inc) {
+                        while (pos < lo) pos += w;
+                    } else {
+                        pos = lo;
+                        amp_to = 0;
+                        step = fade_out_step(amp);
+                    }
+                }
+            }
+            if (gl >= 0) {
+                gl -= inc;
+                if (gl <= 0) {
+                    gl = -1;
+                    amp_to = 0;
+                    step = fade_out_step(amp);
+                }
+            }
+        }
+        vp->pos = pos;
+        vp->frac = frac;
+        vp->amp = amp;
+        vp->amp_to = amp_to;
+        vp->amp_step = step;
+        vp->gate_left = gl;
+        if (!active) {
+            vp->active = 0;
+            if (!add) acc[k] = 0;                         // (the frame it ended in, and those after it, nothing)
+            ++k;
+        }
+    }
+    if (!add)
+        for (; k < n; ++k) acc[k] = 0;
+}
+
+static void voice_run(Voice* vp, u32 inc24, i32* acc, u32 n, int add) { voice_run_t<0>(vp, inc24, 0, acc, n, add); }
+
+static inline u32 speed_now(Engine& e) {                  // the speed of a frame: the tempo's, the pitch's, HALF
+    i32 semis = e.p.pitch * 256 + e.step_pitch;
+    if (semis != e.pitch_cache_q8) {
+        e.pitch_cache_q8 = semis;
+        e.pitch_ratio = pitch_ratio(semis);
+    }
+    u32 inc = mul_q14(e.inc_base, e.pitch_ratio);         // Q24
+    if ((e.pads_now >> PAD_HLF) & 1u) inc >>= 1;
+    return inc;
+}
+
+// one frame as it always was, events and all: acc gets its sample (Q15, gated, x 2^14 so that the pass after it
+// takes it as it takes the others)
+static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half_gate) {
+    if (e.running) {
+        u32 due = 0;
+        if (e.first) {                    // run: step 0 now
+            e.first = 0;
+            e.phase = 0;
+            due = 1;
+        } else {
+            e.phase += 65536u;
+            if (e.phase >= e.sl_q16) {
+                e.phase -= e.sl_q16;
+                due = 1;
+            }
+        }
+        if (due) {                        // HALF TIME: the break's step every other 16th of the tempo
+            if (!e.p.half || !((e.steps_total - e.pat_org) & 1u)) on_step(e);
+            else e.gate_pos = 0;
+            ++e.steps_total;
+        }
+        if (e.sr_slice >= 0) {            // a step's ROLL: its slice again
+            e.sr_left -= 16;
+            if (e.sr_left <= 0) {
+                i32 nl = (i32)(((u32)e.sr_len * e.sr_acc) >> 8);
+                e.sr_len = nl > e.sr_min ? nl : e.sr_min;
+                e.sr_left += e.sr_len;
+                trigger(e, e.sr_slice, e.sr_rev);
+                e.sr_pitch += e.sr_dp;
+                e.step_pitch = e.sr_pitch;
+            }
+        }
+        if (e.rat_count) {                // the step's ratchet hits
+            e.rat_left -= 16;
+            if (e.rat_left <= 0) {
+                e.rat_left += e.rat_len;
+                --e.rat_count;
+                trigger(e, e.rat_slice, e.rat_rev);
+                e.step_pitch = e.rat_pitch;
+                e.rat_pitch += e.rat_dp;
+            }
+        }
+    }
+    if (e.key_slice >= 0 && (!e.running || !suppressed(e))) {   // the key's loop: its window again
+        e.key_left -= 16;
+        if (e.key_left <= 0) {
+            key_begin(e, e.key_slice);
+            e.key_left += (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4);
+        }
+    }
+    if (e.roll_slice >= 0) {              // the roll: the captured spot again
+        e.roll_left -= 16;
+        if (e.roll_left <= 0) {
+            e.roll_left += e.roll_len > 16 ? e.roll_len : 16;
+            ++e.roll_n;
+            voice_start(e, e.roll_slice, (e.pads_now >> PAD_REV) & 1u, e.roll_pos, ONE);
+        }
+    }
+    if ((e.pads_now >> PAD_VNL) & 1u) {   // tape stop: a beat down to nothing, a 16th back up
+        e.tape = e.tape > tape_dec ? e.tape - tape_dec : 0u;
+    } else if (e.tape < ONE24) {
+        e.tape = ONE24 - e.tape > tape_inc ? e.tape + tape_inc : ONE24;
+    }
+    if (e.bc_tdec) e.bc_tape = e.bc_tape > e.bc_tdec ? e.bc_tape - e.bc_tdec : 0u;
+    u32 inc = speed_now(e);
+    if (e.tape != ONE24) inc = mul_q14(inc, e.tape >> 10);
+    if (e.bc_tape != ONE24) inc = mul_q14(inc, e.bc_tape >> 10);
+    voice_run(&e.v[0], inc, acc, 1, 0);
+    voice_run(&e.v[1], inc, acc, 1, 1);
+    i32 x = acc[0] >> 14;                 // Q15
+    // the gate pad: open for half of each 16th
+    u32 g = 32767;
+    e.gate_pos += 16;
+    if (((e.pads_now >> PAD_GAT) & 1u) && e.running) g = e.gate_pos < half_gate ? 32767u : 0u;
+    if (e.gate_amp != g) {                // ~1 ms to open or close
+        i32 d = (i32)g - (i32)e.gate_amp;
+        e.gate_amp = d > -64 && d < 64 ? g : (u32)((i32)e.gate_amp + ((d * 655) >> 15));
+    }
+    if (e.gate_amp < 32760u) x = (x * (i32)e.gate_amp) >> 15;
+    if (e.tape < 335544u) x = (x * (i32)((e.tape >> 9) * 50u)) >> 15;   // the last 2 % of the speed: down to nothing
+    acc[0] = x * 16384;
+}
+
+// how many frames from here on hold no event and no frame-by-frame change (0: this one must go the slow way)
+static u32 fast_frames(Engine& e, u32 most) {
+    u32 m = most;
+    if (e.running) {
+        if (e.first || e.phase >= e.sl_q16) return 0;
+        u32 d = ((e.sl_q16 - e.phase) + 65535u) >> 16;     // the frame the next 16th falls on, from this one (1: this)
+        if (d - 1u < m) m = d - 1u;
+        if (e.sr_slice >= 0) {
+            if (e.sr_left <= 0) return 0;
+            u32 t = (((u32)e.sr_left + 15u) >> 4) - 1u;
+            if (t < m) m = t;
+        }
+        if (e.rat_count) {
+            if (e.rat_left <= 0) return 0;
+            u32 t = (((u32)e.rat_left + 15u) >> 4) - 1u;
+            if (t < m) m = t;
+        }
+    }
+    if (e.key_slice >= 0 && (!e.running || !suppressed(e))) {
+        if (e.key_left <= 0) return 0;
+        u32 t = (((u32)e.key_left + 15u) >> 4) - 1u;
+        if (t < m) m = t;
+    }
+    if (e.roll_slice >= 0) {
+        if (e.roll_left <= 0) return 0;
+        u32 t = (((u32)e.roll_left + 15u) >> 4) - 1u;
+        if (t < m) m = t;
+    }
+    return m;
+}
+
+enum { CHUNK = 64 };
+static u32 seg_inc[CHUNK], seg_tape[CHUNK];               // a segment's speeds and tape, a frame each (the audio thread's)
+
+void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
+    if (frames > (u32)CHUNK) {                            // (the unit's blocks are 64 frames: longer ones in parts)
+        for (u32 i = 0; i < frames; i += CHUNK) render_mono(e, out + i, frames - i < (u32)CHUNK ? frames - i : (u32)CHUNK, period);
+        return;
+    }
     ++e.renders;
     // the tempo: a 16th is 24 96ths, 6 x period in Q16 frames; held to 20 .. 400 BPM
     if (period < 18000000u) period = 18000000u;     // 400 BPM (120 BPM: 229.7 frames a 96th, 60.2 million)
@@ -1026,132 +1197,141 @@ void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
     e.sl_q16 = period * 6u;
     e.sl_q4 = (i32)(e.sl_q16 >> 12);
     const Break* b = e.b;
-    if (!b) return;
-    // the break's speed at the tempo: a 16th of the break (len / steps samples) in a 16th of time, Q24 a frame
-    {
+    if (!b) {
+        for (u32 j = 0; j < frames; ++j) out[j] = 0;
+        return;
+    }
+    // the break's speed at the tempo, worked out again only when the tempo, the break or HALF TIME changed
+    if (e.sl_q16 != e.inc_sl || b != e.inc_b || e.p.half != e.inc_half) {
         u32 steps = b->bars * STEPS_BAR;
         u32 per16_q8 = udiv(b->len << 8, steps);                  // the break's samples a 16th, Q8
         e.inc_base = muldiv(per16_q8 << 4, 1u << 28, e.sl_q16);   // Q12 x 2^28 / Q16 = Q24
         if (e.p.half) e.inc_base >>= 1;   // HALF TIME: the break at half the tempo
+        e.inc_sl = e.sl_q16;
+        e.inc_b = b;
+        e.inc_half = e.p.half;
     }
+    if (e.roll_pad >= 0) e.roll_len = (i32)(((u32)e.sl_q4 * ROLL_Q8[e.roll_pad]) >> 8);   // (held: the tempo followed)
     filter_block(e);
-    u32 tape_dec = udiv(ONE24, (u32)(e.sl_q4 >> 2) ? (u32)(e.sl_q4 >> 2) : 1u);   // a beat (4 16ths) down
-    u32 tape_inc = udiv(ONE24, (u32)(e.sl_q4 >> 4) ? (u32)(e.sl_q4 >> 4) : 1u);   // a 16th back up
+    u32 tape_dec = 0, tape_inc = 0;
+    if (((e.pads_now >> PAD_VNL) & 1u) || e.tape < ONE24) {
+        tape_dec = udiv(ONE24, (u32)(e.sl_q4 >> 2) ? (u32)(e.sl_q4 >> 2) : 1u);   // a beat (4 16ths) down
+        tape_inc = udiv(ONE24, (u32)(e.sl_q4 >> 4) ? (u32)(e.sl_q4 >> 4) : 1u);   // a 16th back up
+    }
     i32 half_gate = e.sl_q4 >> 1;
-    for (u32 i = 0; i < frames; ++i, ++e.frames) {
+    i32 acc[CHUNK];
+    u32 i = 0;
+    while (i < frames) {
+        u32 seg = fast_frames(e, frames - i);
+        if (!seg) {
+            slow_frame(e, acc + i, tape_dec, tape_inc, half_gate);
+            ++e.frames;
+            ++i;
+            continue;
+        }
+        i32 sixteen = 16 * (i32)seg;                      // the timers on by seg frames: none of them falls due in them
         if (e.running) {
-            u32 due = 0;
-            if (e.first) {                // run: step 0 now
-                e.first = 0;
-                e.phase = 0;
-                due = 1;
-            } else {
-                e.phase += 65536u;
-                if (e.phase >= e.sl_q16) {
-                    e.phase -= e.sl_q16;
-                    due = 1;
+            e.phase += 65536u * seg;
+            if (e.sr_slice >= 0) e.sr_left -= sixteen;
+            if (e.rat_count) e.rat_left -= sixteen;
+        }
+        if (e.key_slice >= 0 && (!e.running || !suppressed(e))) e.key_left -= sixteen;
+        if (e.roll_slice >= 0) e.roll_left -= sixteen;
+        u32 inc = speed_now(e);
+        u32 ramp = ((e.pads_now >> PAD_VNL) & 1u) || e.tape != ONE24 || e.bc_tdec || e.bc_tape != ONE24;
+        if (!ramp) {
+            voice_run(&e.v[0], inc, acc + i, seg, 0);
+            voice_run(&e.v[1], inc, acc + i, seg, 1);
+        } else {                          // the tape (VNL) or BRK SEQ's STOP moving: a speed a frame, as slow_frame has it
+            u32 vnl = (e.pads_now >> PAD_VNL) & 1u, tape = e.tape, bct = e.bc_tape, bcd = e.bc_tdec;
+            for (u32 j = 0; j < seg; ++j) {
+                if (vnl) tape = tape > tape_dec ? tape - tape_dec : 0u;
+                else if (tape < ONE24) tape = ONE24 - tape > tape_inc ? tape + tape_inc : ONE24;
+                if (bcd) bct = bct > bcd ? bct - bcd : 0u;
+                u32 v = inc;
+                if (tape != ONE24) v = mul_q14(v, tape >> 10);
+                if (bct != ONE24) v = mul_q14(v, bct >> 10);
+                seg_inc[j] = v;
+                seg_tape[j] = tape;
+            }
+            e.tape = tape;
+            e.bc_tape = bct;
+            voice_run_t<1>(&e.v[0], 0, seg_inc, acc + i, seg, 0);
+            voice_run_t<1>(&e.v[1], 0, seg_inc, acc + i, seg, 1);
+        }
+        u32 gate_on = ((e.pads_now >> PAD_GAT) & 1u) && e.running;
+        if (gate_on || e.gate_amp != 32767u || (ramp && e.tape < 335544u) || ramp) {   // the gate, the tape's last 2 %
+            u32 gamp = e.gate_amp;
+            i32 gpos = e.gate_pos;
+            for (u32 j = 0; j < seg; ++j) {
+                i32 x = acc[i + j] >> 14;
+                u32 g = 32767;
+                gpos += 16;
+                if (gate_on) g = gpos < half_gate ? 32767u : 0u;
+                if (gamp != g) {
+                    i32 d = (i32)g - (i32)gamp;
+                    gamp = d > -64 && d < 64 ? g : (u32)((i32)gamp + ((d * 655) >> 15));
                 }
+                if (gamp < 32760u) x = (x * (i32)gamp) >> 15;
+                if (ramp && seg_tape[j] < 335544u) x = (x * (i32)((seg_tape[j] >> 9) * 50u)) >> 15;
+                acc[i + j] = x * 16384;
             }
-            if (due) {                    // HALF TIME: the break's step every other 16th of the tempo
-                if (!e.p.half || !((e.steps_total - e.pat_org) & 1u)) on_step(e);
-                else e.gate_pos = 0;
-                ++e.steps_total;
-            }
-            if (e.sr_slice >= 0) {        // a step's ROLL: its slice again
-                e.sr_left -= 16;
-                if (e.sr_left <= 0) {
-                    i32 nl = (i32)(((u32)e.sr_len * e.sr_acc) >> 8);
-                    e.sr_len = nl > e.sr_min ? nl : e.sr_min;
-                    e.sr_left += e.sr_len;
-                    trigger(e, e.sr_slice, e.sr_rev);
-                    e.sr_pitch += e.sr_dp;
-                    e.step_pitch = e.sr_pitch;
-                }
-            }
-            if (e.rat_count) {            // the step's ratchet hits
-                e.rat_left -= 16;
-                if (e.rat_left <= 0) {
-                    e.rat_left += e.rat_len;
-                    --e.rat_count;
-                    trigger(e, e.rat_slice, e.rat_rev);
-                    e.step_pitch = e.rat_pitch;
-                    e.rat_pitch += e.rat_dp;
-                }
-            }
+            e.gate_amp = gamp;
+            e.gate_pos = gpos;
+        } else {
+            e.gate_pos += sixteen;
         }
-        if (e.key_slice >= 0 && (!e.running || !suppressed(e))) {   // the key's loop: its window again
-            e.key_left -= 16;
-            if (e.key_left <= 0) {
-                key_begin(e, e.key_slice);
-                e.key_left += (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4);
-            }
+        e.frames += seg;
+        i += seg;
+    }
+    // the pass after: the filter, KILL, the level, as each frame always had them, the state in locals
+    const u32 mode = e.f_mode, level = e.level_q15, kt = e.kill ? 0u : 32767u;
+    const i32 f = (i32)e.f_coef, q = 20000;
+    i32 lp = e.f_lp, bp = e.f_bp;
+    u32 kamp = e.kill_amp, clipped = 0;
+    for (u32 j = 0; j < frames; ++j) {
+        i32 x = acc[j] >> 14;
+        if (mode) {                       // a state-variable filter
+            lp += (f * bp) >> 14;
+            i32 hp = x - lp - ((q * bp) >> 14);
+            bp += (f * (hp >> 1)) >> 13;
+            if (lp > (1 << 20)) lp = 1 << 20;
+            if (lp < -(1 << 20)) lp = -(1 << 20);
+            if (bp > (1 << 20)) bp = 1 << 20;
+            if (bp < -(1 << 20)) bp = -(1 << 20);
+            x = mode == 1u ? lp : hp;
         }
-        if (e.roll_slice >= 0) {          // the roll: the captured spot again
-            e.roll_left -= 16;
-            if (e.roll_left <= 0) {
-                e.roll_left += e.roll_len > 16 ? e.roll_len : 16;
-                ++e.roll_n;
-                voice_start(e, e.roll_slice, (e.pads_now >> PAD_REV) & 1u, e.roll_pos, ONE);
-            }
+        if (kamp != kt) {                 // KILL: down in ~1 ms, back in ~1 ms
+            i32 d = (i32)kt - (i32)kamp;
+            kamp = d > -64 && d < 64 ? kt : (u32)((i32)kamp + ((d * 655) >> 15));
         }
-        if ((e.pads_now >> PAD_VNL) & 1u) {   // tape stop: a beat down to nothing, a 16th back up
-            e.tape = e.tape > tape_dec ? e.tape - tape_dec : 0u;
-        } else if (e.tape < ONE24) {
-            e.tape = ONE24 - e.tape > tape_inc ? e.tape + tape_inc : ONE24;
-        }
-        if (e.bc_tdec) e.bc_tape = e.bc_tape > e.bc_tdec ? e.bc_tape - e.bc_tdec : 0u;
-        // the speed: the tempo's, the pitch's, HALF, the tape's
-        i32 semis = e.p.pitch * 256 + e.step_pitch;
-        if (semis != e.pitch_cache_q8) {
-            e.pitch_cache_q8 = semis;
-            e.pitch_ratio = pitch_ratio(semis);
-        }
-        u32 inc = mul_q14(e.inc_base, e.pitch_ratio);            // Q24
-        if ((e.pads_now >> PAD_HLF) & 1u) inc >>= 1;
-        if (e.tape != ONE24) inc = mul_q14(inc, e.tape >> 10);
-        if (e.bc_tape != ONE24) inc = mul_q14(inc, e.bc_tape >> 10);
-        i32 acc = voice_tick(&e.v[0], inc) + voice_tick(&e.v[1], inc);
-        i32 x = acc >> 14;                // Q15
-        // the gate pad: open for half of each 16th
-        u32 g = 32767;
-        e.gate_pos += 16;
-        if (((e.pads_now >> PAD_GAT) & 1u) && e.running) g = e.gate_pos < half_gate ? 32767u : 0u;
-        if (e.gate_amp != g) {            // ~1 ms to open or close
-            i32 d = (i32)g - (i32)e.gate_amp;
-            e.gate_amp = d > -64 && d < 64 ? g : (u32)((i32)e.gate_amp + ((d * 655) >> 15));
-        }
-        if (e.gate_amp < 32760u) x = (x * (i32)e.gate_amp) >> 15;
-        if (e.tape < 335544u) x = (x * (i32)((e.tape >> 9) * 50u)) >> 15;   // the last 2 % of the speed: down to nothing
-        if (e.f_mode) {                   // a state-variable filter
-            i32 f = (i32)e.f_coef, q = 20000;
-            e.f_lp += (f * e.f_bp) >> 14;
-            i32 hp = x - e.f_lp - ((q * e.f_bp) >> 14);
-            e.f_bp += (f * (hp >> 1)) >> 13;
-            if (e.f_lp > (1 << 20)) e.f_lp = 1 << 20;
-            if (e.f_lp < -(1 << 20)) e.f_lp = -(1 << 20);
-            if (e.f_bp > (1 << 20)) e.f_bp = 1 << 20;
-            if (e.f_bp < -(1 << 20)) e.f_bp = -(1 << 20);
-            x = e.f_mode == 1u ? e.f_lp : hp;
-        }
-        {                                 // KILL: down in ~1 ms, back in ~1 ms
-            u32 kt = e.kill ? 0u : 32767u;
-            if (e.kill_amp != kt) {
-                i32 d = (i32)kt - (i32)e.kill_amp;
-                e.kill_amp = d > -64 && d < 64 ? kt : (u32)((i32)e.kill_amp + ((d * 655) >> 15));
-            }
-            if (e.kill_amp < 32760u) x = (x * (i32)e.kill_amp) >> 15;
-        }
-        x = (x * (i32)e.level_q15) >> 15;
+        if (kamp < 32760u) x = (x * (i32)kamp) >> 15;
+        x = (x * (i32)level) >> 15;
         if (x > 32767) {
             x = 32767;
-            ++e.clipped;
+            ++clipped;
         } else if (x < -32768) {
             x = -32768;
-            ++e.clipped;
+            ++clipped;
         }
-        i32 o = x * 65536;
-        left[i] = sat_add(left[i], o);
-        right[i] = sat_add(right[i], o);
+        out[j] = x * 65536;
+    }
+    e.f_lp = lp;
+    e.f_bp = bp;
+    e.kill_amp = kamp;
+    e.clipped += clipped;
+}
+
+void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
+    i32 o[CHUNK];
+    for (u32 i = 0; i < frames; i += CHUNK) {
+        u32 n = frames - i < (u32)CHUNK ? frames - i : (u32)CHUNK;
+        render_mono(e, o, n, period);
+        if (!e.b) continue;
+        for (u32 j = 0; j < n; ++j) {
+            left[i + j] = sat_add(left[i + j], o[j]);
+            right[i + j] = sat_add(right[i + j], o[j]);
+        }
     }
 }
 

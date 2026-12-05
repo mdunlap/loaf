@@ -31,6 +31,9 @@
 #include "loaf_config.h"                                  // build.sh: LOAF_MEMORY_BYTES, the memory ask's size
 
 using namespace lb;
+#ifndef __bfin__
+typedef long long i64;                                    // (the host tests' saturating add only)
+#endif
 
 extern "C" const Op1fCard op1f_card_loaf OP1F_NAMED("op1f_card_loaf");
 #ifndef OP1F_HOST
@@ -232,7 +235,7 @@ static Engine eng;
 static u32 eng_ready, last_playing, seen_jumps, seen_ticks, seen_params = 0xffffffffu, tick_age = 0xffff, since_start;
 static u8 key_slice_of[24];                               // the slice each white key began, for its up
 
-static void play_block(u32 host, i32* left, i32* right, u32 frames, u32 period, u32 transport) {
+static void play_block(u32 host, i32* out, u32 frames, u32 period, u32 transport) {
     if (!eng_ready) {
         init(eng);
         for (u32 i = 0; i < 24u; ++i) key_slice_of[i] = 0xff;
@@ -306,7 +309,8 @@ static void play_block(u32 host, i32* left, i32* right, u32 frames, u32 period, 
     } else if (!why && eng.running) run(eng, 0);
     if (since_start < 0xffffu) ++since_start;
     st_why = why;
-    if (on || sounding(eng)) render(eng, left, right, frames, period);
+    if (on || sounding(eng)) render_mono(eng, out, frames, period);
+    else for (u32 i = 0; i < frames; ++i) out[i] = 0;
     Status s;
     status(eng, &s);
     st_step = s.step;
@@ -349,19 +353,23 @@ static void play_block(u32 host, i32* left, i32* right, u32 frames, u32 period, 
 // stage was not called or not given its cycles, into the master's input by the master's own stage. Each block goes out
 // once, in one of the two, whatever order the firmware calls them in.
 enum { PIPE = 64 };
-static i32 pipe_l[PIPE], pipe_r[PIPE];
+static i32 pipe_m[PIPE];                                  // one channel: the break is mono
 static volatile u32 pipe_full, pipe_frames;
 
 static void pipe_out(const Op1fBlock* now, u32 where) {
     u32 n = pipe_frames < now->frames ? pipe_frames : now->frames;
+    i32* __restrict l = now->left;
+    i32* __restrict r = now->right;
     for (u32 i = 0; i < n; ++i) {
-        i32 a = now->left[i], b = pipe_l[i];
-        u32 sl = (u32)a + (u32)b;
-        now->left[i] = (i32)(~((u32)a ^ (u32)b) & ((u32)a ^ sl)) < 0 ? (a < 0 ? (i32)0x80000000u : 0x7fffffff) : (i32)sl;
-        a = now->right[i];
-        b = pipe_r[i];
-        sl = (u32)a + (u32)b;
-        now->right[i] = (i32)(~((u32)a ^ (u32)b) & ((u32)a ^ sl)) < 0 ? (a < 0 ? (i32)0x80000000u : 0x7fffffff) : (i32)sl;
+        i32 m = pipe_m[i];
+#ifdef __bfin__
+        l[i] = __builtin_bfin_add_fr1x32(l[i], m);       // the Blackfin's saturating add, one instruction
+        r[i] = __builtin_bfin_add_fr1x32(r[i], m);
+#else
+        i64 a = (i64)l[i] + m, b = (i64)r[i] + m;
+        l[i] = a > 0x7fffffff ? 0x7fffffff : a < -0x7fffffffll - 1 ? (i32)0x80000000u : (i32)a;
+        r[i] = b > 0x7fffffff ? 0x7fffffff : b < -0x7fffffffll - 1 ? (i32)0x80000000u : (i32)b;
+#endif
     }
     pipe_full = 0;
     st_where = where;
@@ -380,8 +388,7 @@ extern "C" void loaf_process(const Op1fBlock* now) {
         if (pipe_full) pipe_out(now, 2);                  // the instrument's stage did not take the last one
         if (host >= (u32)HOSTS) return;
         u32 n = now->frames < (u32)PIPE ? now->frames : (u32)PIPE;
-        for (u32 i = 0; i < n; ++i) pipe_l[i] = pipe_r[i] = 0;
-        play_block(host, pipe_l, pipe_r, n, now->period, now->playing);
+        play_block(host, pipe_m, n, now->period, now->playing);
         pipe_frames = n;
         pipe_full = 1;
     }
@@ -590,7 +597,7 @@ static u32 kept(u32 brk) {                                 // a break whose plac
 }
 
 // the decoding: a part a frame (PART samples, ~3 ms), the break picked first, then its neighbours by tempo
-enum { PART = 65536 };
+enum { PART = 16384 };                                    // (~1 ms a frame: a smaller bite out of the caches the stage runs on)
 static struct { u32 which, place, at; i32 pred, index; u32 busy; } job;
 
 static u32 free_place() {                                 // an empty place, else the one wanted longest ago and not kept

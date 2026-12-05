@@ -103,6 +103,8 @@ struct Engine {
     Voice v[2];
     i32 cur;
     u32 inc_base;            // Q24 samples a frame at the tempo
+    u32 inc_sl, inc_half;    // what inc_base was worked out for
+    const Break* inc_b;
     i32 pitch_q8, pitch_cache_q8;
     u32 pitch_ratio;         // Q14
     // the white keys
@@ -149,6 +151,8 @@ int sounding(const Engine& e);
 // a block: `frames` mono samples mixed into left and right (Q1.31), the tempo as `period` (1/96 of a beat in frames
 // x 2^18, as the stage is handed it)
 void render(Engine& e, i32* left, i32* right, u32 frames, u32 period);
+// the same block written (not added) as one channel of Q1.31 samples into out
+void render_mono(Engine& e, i32* out, u32 frames, u32 period);
 void status(const Engine& e, Status* s);
 
 const char* pattern_name(u32 p);

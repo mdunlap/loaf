@@ -79,7 +79,7 @@ int main() {
         double best = 1e30, worst = 0;
         for (int rr = 0; rr < 7; ++rr) {
             auto begin = std::chrono::steady_clock::now();
-            for (int block = 0; block < 20000; ++block) render(e, l, r, 64, period);
+            for (int block = 0; block < 20000; ++block) render_mono(e, l, 64, period);
             double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count() / 20000;
             if (ns < best) best = ns;
         }
