@@ -93,6 +93,41 @@ static inline u32 mul_q14(u32 a, u32 r) { return (((a >> 16) * r) << 2) + (((a &
 static inline u32 fade_in_step(u32 gain) { u32 s = ((gain >> 6) * 1489u) >> 10; return s ? s : 1u; }   // 44 frames
 static inline u32 fade_out_step(u32 amp) { u32 s = ((amp >> 6) * 745u) >> 10; return s ? s : 1u; }      // 88 frames
 
+// ---------------------------------------------------------------- the pads' settings
+
+void padset_defaults(i32* ps) {           // LOAF BREAKER's
+    for (u32 i = 0; i < (u32)PS_N; ++i) ps[i] = 0;
+    ps[PS_ROLL_DIV0] = 1;                 // 1/8, 1/16, 1/32
+    ps[PS_ROLL_DIV1] = 2;
+    ps[PS_ROLL_DIV2] = 3;
+    ps[PS_REV_SPEED] = 100;
+    ps[PS_HALF_SPEED] = 50;
+    ps[PS_STOP] = 2;                      // a beat down
+    ps[PS_SPIN] = 2;                      // a 16th back up
+    ps[PS_GATE_DIV] = 1;
+    ps[PS_GATE_LEN] = 50;
+    ps[PS_RND_AMOUNT] = 100;
+    ps[PS_FLT_TARGET] = -46;              // -0.92
+    ps[PS_FLT_RESO] = 35;
+    ps[PS_FLT_SPEED] = 50;
+    ps[PS_RESO] = 39;                     // (the filter's damping as it was)
+}
+
+void copy_params(Params* to, const Params* from) {
+    to->pattern = from->pattern;
+    to->chaos = from->chaos;
+    to->rolls = from->rolls;
+    to->seed = from->seed;
+    to->pitch = from->pitch;
+    to->gate = from->gate;
+    to->filter = from->filter;
+    to->level = from->level;
+    to->half = from->half;
+    for (u32 i = 0; i < (u32)PS_N; ++i) to->ps[i] = from->ps[i];
+}
+
+static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+
 // ---------------------------------------------------------------- the patterns
 
 const char* pattern_name(u32 p) {
@@ -406,8 +441,10 @@ static void voice_start(Engine& e, i32 s, int rev, i32 at, u32 gain) {
 static void freeze_voice(Engine& e, Voice* c) {   // (part of) the slice c plays, looping
     const Break* b = c->b;
     if (c->slice < 0) return;
+    u32 fl = (u32)clampi(e.p.ps[PS_FRZ_LEN], 0, 3);       // LENGTH: the slice, a half, a quarter, an eighth of it
     c->lo = (i32)(b->slice[c->slice] << 12);
-    c->hi = (i32)(b->slice[c->slice + 1] << 12);
+    c->hi = c->lo + (i32)(((b->slice[c->slice + 1] - b->slice[c->slice]) >> fl) << 12);
+    if (c->hi - c->lo < (32 << 12)) c->hi = c->lo + (32 << 12);
     c->loop = 1;
     c->wrap = 0;
     c->gate_left = -1;
@@ -474,7 +511,12 @@ static void key_snapped(Engine& e) {
 
 // ---------------------------------------------------------------- the pads
 
-static const u32 ROLL_Q8[3] = {512, 256, 128};   // R8, R16, R32: a roll's repeat in 16ths
+// a roll's repeat in 16ths (Q8): 1/4 1/8 1/16 1/32 1/64 1/8T 1/16T 1/32T 3/8 3/16 3/32 (LOAF BREAKER's ROLL_STEPS)
+static const u32 ROLL_Q8[ROLL_DIVS] = {1024, 512, 256, 128, 64, 341, 171, 85, 1536, 768, 384};
+static inline u32 roll_q8(const Engine& e, i32 pad) {
+    i32 d = e.p.ps[PS_ROLL_DIV0 + (pad < 0 ? 0 : pad > 2 ? 2 : pad)];
+    return ROLL_Q8[d < 0 || d >= ROLL_DIVS ? 1 : d];
+}
 
 static void roll_begin(Engine& e) {      // the roll repeats the slice sounding, from its start
     const Voice* c = &e.v[e.cur];
@@ -485,6 +527,7 @@ static void roll_begin(Engine& e) {      // the roll repeats the slice sounding,
     e.roll_pos = c->dir > 0 ? (i32)(b->slice[c->slice] << 12) : (i32)((b->slice[c->slice + 1] << 12) - 4096);
     e.roll_left = e.roll_len + 16;       // (counted down in this frame too)
     e.roll_n = 0;
+    e.roll_gain = ONE;
 }
 
 static void roll_catch(Engine& e) {      // a roll asked on a step with no hit of its own: from what sounds there
@@ -505,6 +548,7 @@ static void roll_catch(Engine& e) {      // a roll asked on a step with no hit o
     }
     e.roll_left = e.roll_len + 16;       // (counted down in this frame too)
     e.roll_n = 0;
+    e.roll_gain = ONE;
 }
 
 static int suppressed(const Engine& e) {   // pads that own the voice: the steps count on, quiet
@@ -528,7 +572,7 @@ static void pads_changed(Engine& e, u32 now) {
             if ((rolls >> k) & 1u) e.roll_pad = (i32)k;
     }
     if (rolls) {
-        e.roll_len = (i32)(((u32)e.sl_q4 * ROLL_Q8[e.roll_pad]) >> 8);
+        e.roll_len = (i32)(((u32)e.sl_q4 * roll_q8(e, e.roll_pad)) >> 8);
         e.roll_tap = 0;
         if (e.roll_slice < 0 && !e.roll_arm) {
             if (e.running) e.roll_arm = 1;    // on the grid: from the next step
@@ -648,7 +692,7 @@ static void on_step_in(Engine& e) {
     e.step_pitch = 0;
     i32 sr_keep = e.sr_slice;
     e.sr_slice = -1;
-    e.gate_pos = 0;
+    if (e.p.ps[PS_GATE_DIV] != 0 || !(e.step & 1)) e.gate_pos = 0;   // (1/8: every other step)
     if (e.key_pending >= 0) {             // the snap: a key pressed while playing begins on this 16th
         key_snapped(e);
         if (e.roll_arm) roll_begin(e);
@@ -698,8 +742,14 @@ static void on_step_in(Engine& e) {
     int rev = (e.pads_now >> PAD_REV) & 1u;
     i32 sl = -1, dp = 0;
     int cut = 0;
-    if ((e.pads_now >> PAD_RND) & 1u) {   // a random slice
+    u32 rnd = (e.pads_now >> PAD_RND) & 1u;
+    if (rnd && e.p.ps[PS_RND_AMOUNT] < 100) rnd = below(rand32(e) >> 8, 100u) < (u32)e.p.ps[PS_RND_AMOUNT];   // AMOUNT: its chance
+    if (rnd) {                            // a random slice
         sl = (i32)below(rand32(e) >> 8, b->nslices);
+        if (e.p.ps[PS_RND_PITCH] > 0) {   // and its pitch
+            i32 pr = clampi(e.p.ps[PS_RND_PITCH], 0, 12);
+            e.step_pitch = ((i32)below(rand32(e) >> 8, (u32)(2 * pr + 1)) - pr) * 256;
+        }
     } else {
         if (have && !qon) {               // a hold: the slice before, and its roll, ring on
             e.sr_slice = sr_keep;
@@ -727,7 +777,7 @@ static void on_step_in(Engine& e) {
     trigger(e, sl, rev);
     e.step_pitch = keep;
     if (cut && sl >= 0) e.v[e.cur].gate_left = (i32)(((b->slice[sl + 1] - b->slice[sl]) << 12) >> 2);
-    if (have && qroll && qroll < 10u && sl >= 0 && !((e.pads_now >> PAD_RND) & 1u)) {   // the step's ROLL
+    if (have && qroll && qroll < 10u && sl >= 0 && !rnd) {   // the step's ROLL
         static const u16 SR16_Q8[10] = {0, 1024, 768, 512, 384, 341, 256, 171, 128, 64};
         u32 bsl = (u32)e.sl_q4 << (e.p.half ? 1 : 0);
         e.sr_len = (i32)((bsl * SR16_Q8[qroll]) >> 8);
@@ -766,7 +816,13 @@ void init(Engine& e) {
     e.gate_amp = 32767;
     e.kill_amp = 32767;
     e.pattern_pending = 0xffffffffu;
-    e.throw_idx = 63 << 8;
+    e.fpos = 0;
+    e.f_q = 20000;
+    e.f_seen_pos = 0x7fffffff;
+    padset_defaults(e.p.ps);
+    e.rev_q14 = 16384;
+    e.half_q14 = 8192;
+    e.roll_gain = ONE;
     e.pitch_cache_q8 = 0x7fffffff;
     e.rng = 0x9E3779B9u;
     e.p.gate = 100;
@@ -776,7 +832,7 @@ void init(Engine& e) {
 }
 
 void set_params(Engine& e, const Params& p) {
-    e.p = p;
+    copy_params(&e.p, &p);
     if (e.p.gate < 5u) e.p.gate = 5;
     if (e.p.gate > 100u) e.p.gate = 100;
     if (e.p.chaos > 100u) e.p.chaos = 100;
@@ -785,6 +841,8 @@ void set_params(Engine& e, const Params& p) {
     u32 l = e.p.level * 328u;
     e.level_q15 = l > 32767u ? 32767u : l;
     if (e.p.half > 1u) e.p.half = 1;
+    e.rev_q14 = muldiv((u32)clampi(e.p.ps[PS_REV_SPEED], 50, 200), 16384u, 100u);
+    e.half_q14 = muldiv((u32)clampi(e.p.ps[PS_HALF_SPEED], 25, 75), 16384u, 100u);
     if (e.p.pattern != e.p_pattern_built) {
         if (e.running && e.step >= 0) {   // playing: in at the next bar line (LOAF BREAKER: a pattern plays out its bar)
             e.pattern_pending = e.p.pattern;
@@ -921,38 +979,43 @@ void status(const Engine& e, Status* s) {
     s->brk = e.b;
 }
 
-// the filter's knob as indices into SVF_F_Q14 (Q8): low-pass from 7 kHz down to ~110 Hz, high-pass up to ~2.8 kHz
+// the filter (LOAF BREAKER's DJ filter and its FILTER pad): its place glides each block, to BRK FLT's knob (~80 ms, as
+// LOAF BREAKER's 0.07 a block) or, FLT held, to the pad's TARGET at its SPEED (0.01 + 0.3 x SPEED a block) with the
+// pad's RESO; the place on BRK FLT's scale, -50 a low-pass at ~77 Hz, 0 none, 50 a high-pass at ~1.7 kHz
 static void filter_block(Engine& e) {
-    i32 knob = e.p.filter;
-    i32 lp = 63 << 8, hp = 0;
-    if (knob < -1) lp = (63 << 8) - (i32)muldiv((u32)(-knob - 1), 55u << 8, 49u);
-    if (knob > 1) hp = (i32)muldiv((u32)(knob - 1), 46u << 8, 49u);
-    // the FLT pad: down to ~150 Hz over about a beat while held, back up in a quarter of that
-    i32 target = ((e.pads_now >> PAD_FLT) & 1u) ? (12 << 8) : (63 << 8);
-    i32 per_block = (i32)muldiv(51u << 8, 64u << 4, (u32)(e.sl_q4 * 4 > 64 ? e.sl_q4 * 4 : 64));
-    if (e.throw_idx > target) {
-        e.throw_idx -= per_block;
-        if (e.throw_idx < target) e.throw_idx = target;
-    } else if (e.throw_idx < target) {
-        e.throw_idx += per_block * 4;
-        if (e.throw_idx > target) e.throw_idx = target;
-    }
-    if (e.throw_idx < lp) lp = e.throw_idx;
+    u32 thrown = (e.pads_now >> PAD_FLT) & 1u;
+    i32 target = (thrown ? clampi(e.p.ps[PS_FLT_TARGET], -50, 50) : clampi(e.p.filter, -50, 50)) * 256;
+    i32 c = thrown ? 655 + 197 * clampi(e.p.ps[PS_FLT_SPEED], 0, 100) : 4588;   // Q16 a block
+    i32 d = target - e.fpos;
+    if (d > -64 && d < 64) e.fpos = target;
+    else e.fpos += (d * c) >> 16;
+    i32 res = clampi(thrown ? e.p.ps[PS_FLT_RESO] : e.p.ps[PS_RESO], 0, 95);
+    i32 q = 32768 - res * 328;            // 2 - 2 x resonance, Q14
+    if (e.fpos == e.f_seen_pos && q == e.f_seen_q) return;   // (nothing moved: the coefficients as they are)
+    e.f_seen_pos = e.fpos;
+    e.f_seen_q = q;
+    e.f_q = q;
     i32 idx;
-    if (lp < (63 << 8)) {
+    if (e.fpos <= -256) {
         e.f_mode = 1;
-        idx = lp;
-    } else if (hp > 0) {
+        idx = (63 << 8) - (i32)muldiv((u32)(-e.fpos - 256), 55u, 49u);
+    } else if (e.fpos >= 256) {
         e.f_mode = 2;
-        idx = hp;
+        idx = (i32)muldiv((u32)(e.fpos - 256), 46u, 49u);
     } else {
         e.f_mode = 0;
         e.f_lp = e.f_bp = 0;
         return;
     }
+    idx = clampi(idx, 0, 63 << 8);
     i32 i = idx >> 8, f = idx & 255;
     u32 a = SVF_F_Q14[i], b = i < 63 ? SVF_F_Q14[i + 1] : a;
     e.f_coef = a + (((b - a) * (u32)f) >> 8);
+    // (Chamberlin's filter is stable while f < sqrt(q^2 + 4) - q, so q < (4 - f^2) / 2f: high and damped (RESO near 0
+    // up at 7 kHz) it would run away; its damping held to 90 % of that)
+    u32 fc = e.f_coef ? e.f_coef : 1u;
+    u32 qmax = muldiv(udiv((1u << 30) - fc * fc, 2u * fc), 9u, 10u);   // Q28 / Q14: Q14
+    if ((u32)e.f_q > qmax) e.f_q = (i32)qmax;
 }
 
 // a voice over n frames at a steady speed, its samples (Q29) written into acc (add 0) or added to it: voice_tick's
@@ -1059,18 +1122,28 @@ static void voice_run(Voice* vp, u32 inc24, i32* acc, u32 n, int add) { voice_ru
 
 static inline u32 speed_now(Engine& e) {                  // the speed of a frame: the tempo's, the pitch's, HALF
     i32 semis = e.p.pitch * 256 + e.step_pitch;
+    if (e.roll_slice >= 0 && e.p.ps[PS_ROLL_PITCH])     // the roll's pitch, a step a repeat (held to 3 octaves)
+        semis += clampi((i32)e.roll_n * e.p.ps[PS_ROLL_PITCH], -36, 36) * 256;
+    if (((e.pads_now >> PAD_FRZ) & 1u) && e.p.ps[PS_FRZ_PITCH]) semis += e.p.ps[PS_FRZ_PITCH] * 256;
     if (semis != e.pitch_cache_q8) {
         e.pitch_cache_q8 = semis;
         e.pitch_ratio = pitch_ratio(semis);
     }
     u32 inc = mul_q14(e.inc_base, e.pitch_ratio);         // Q24
-    if ((e.pads_now >> PAD_HLF) & 1u) inc >>= 1;
+    if ((e.pads_now >> PAD_HLF) & 1u) inc = e.half_q14 == 8192u ? inc >> 1 : mul_q14(inc, e.half_q14);
+    if (((e.pads_now >> PAD_REV) & 1u) && e.rev_q14 != 16384u) inc = mul_q14(inc, e.rev_q14);
     return inc;
 }
 
 // one frame as it always was, events and all: acc gets its sample (Q15, gated, x 2^14 so that the pass after it
 // takes it as it takes the others)
-static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half_gate) {
+static inline u32 gate_open(i32 pos, i32 per, i32 open) {   // the gate pad: open for `open` of each `per` (Q4 frames)
+    if (per < 16) return 1;
+    while (pos >= per + 32) pos -= per;   // (a step's last frame or two, its rounding, stays closed)
+    return pos < open;
+}
+
+static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half_gate, i32 gate_per) {
     if (e.running) {
         u32 due = 0;
         if (e.first) {                    // run: step 0 now
@@ -1123,7 +1196,11 @@ static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half
         if (e.roll_left <= 0) {
             e.roll_left += e.roll_len > 16 ? e.roll_len : 16;
             ++e.roll_n;
-            voice_start(e, e.roll_slice, (e.pads_now >> PAD_REV) & 1u, e.roll_pos, ONE);
+            voice_start(e, e.roll_slice, (e.pads_now >> PAD_REV) & 1u, e.roll_pos, e.roll_gain ? e.roll_gain : ONE);
+            if (e.p.ps[PS_ROLL_DECAY] > 0) {   // DECAY: each repeat quieter, never under 2 % (LOAF BREAKER's)
+                u32 g = muldiv(e.roll_gain ? e.roll_gain : ONE, (u32)(100 - clampi(e.p.ps[PS_ROLL_DECAY], 0, 90)), 100u);
+                e.roll_gain = g < ONE / 50u ? ONE / 50u : g;
+            }
         }
     }
     if ((e.pads_now >> PAD_VNL) & 1u) {   // tape stop: a beat down to nothing, a 16th back up
@@ -1141,7 +1218,7 @@ static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half
     // the gate pad: open for half of each 16th
     u32 g = 32767;
     e.gate_pos += 16;
-    if (((e.pads_now >> PAD_GAT) & 1u) && e.running) g = e.gate_pos < half_gate ? 32767u : 0u;
+    if (((e.pads_now >> PAD_GAT) & 1u) && e.running) g = gate_open(e.gate_pos, gate_per, half_gate) ? 32767u : 0u;
     if (e.gate_amp != g) {                // ~1 ms to open or close
         i32 d = (i32)g - (i32)e.gate_amp;
         e.gate_amp = d > -64 && d < 64 ? g : (u32)((i32)e.gate_amp + ((d * 655) >> 15));
@@ -1182,7 +1259,7 @@ static u32 fast_frames(Engine& e, u32 most) {
     return m;
 }
 
-enum { CHUNK = 64 };
+enum { CHUNK = 64, SVF_MAX = (1 << 17) - 1 };
 static u32 seg_inc[CHUNK], seg_tape[CHUNK];               // a segment's speeds and tape, a frame each (the audio thread's)
 
 void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
@@ -1211,20 +1288,27 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
         e.inc_b = b;
         e.inc_half = e.p.half;
     }
-    if (e.roll_pad >= 0) e.roll_len = (i32)(((u32)e.sl_q4 * ROLL_Q8[e.roll_pad]) >> 8);   // (held: the tempo followed)
+    if (e.roll_pad >= 0) e.roll_len = (i32)(((u32)e.sl_q4 * roll_q8(e, e.roll_pad)) >> 8);   // (held: the tempo and RATE followed)
     filter_block(e);
     u32 tape_dec = 0, tape_inc = 0;
     if (((e.pads_now >> PAD_VNL) & 1u) || e.tape < ONE24) {
-        tape_dec = udiv(ONE24, (u32)(e.sl_q4 >> 2) ? (u32)(e.sl_q4 >> 2) : 1u);   // a beat (4 16ths) down
-        tape_inc = udiv(ONE24, (u32)(e.sl_q4 >> 4) ? (u32)(e.sl_q4 >> 4) : 1u);   // a 16th back up
+        static const u32 STOP_Q8[7] = {64, 128, 256, 512, 1024, 2048, 4096};   // beats
+        static const u32 SPIN_Q8[6] = {64, 128, 256, 512, 1024, 2048};         // 16ths
+        u32 down = (((u32)e.sl_q4 >> 2) * STOP_Q8[clampi(e.p.ps[PS_STOP], 0, 6)]) >> 8;   // STOP beats (4 16ths) down
+        u32 up = (((u32)e.sl_q4 >> 4) * SPIN_Q8[clampi(e.p.ps[PS_SPIN], 0, 5)]) >> 8;    // SPIN UP 16ths back up
+        tape_dec = udiv(ONE24, down ? down : 1u);
+        tape_inc = udiv(ONE24, up ? up : 1u);
     }
-    i32 half_gate = e.sl_q4 >> 1;
+    // the gate pad: a period of 1/8, 1/16 or 1/32 (its RATE), open for LENGTH of it
+    static const u32 GATE_Q8[3] = {512, 256, 128};
+    i32 gate_per = (i32)(((u32)e.sl_q4 * GATE_Q8[clampi(e.p.ps[PS_GATE_DIV], 0, 2)]) >> 8);
+    i32 half_gate = e.p.ps[PS_GATE_LEN] == 50 ? gate_per >> 1 : (i32)muldiv((u32)gate_per, (u32)clampi(e.p.ps[PS_GATE_LEN], 10, 90), 100u);
     i32 acc[CHUNK];
     u32 i = 0;
     while (i < frames) {
         u32 seg = fast_frames(e, frames - i);
         if (!seg) {
-            slow_frame(e, acc + i, tape_dec, tape_inc, half_gate);
+            slow_frame(e, acc + i, tape_dec, tape_inc, half_gate, gate_per);
             ++e.frames;
             ++i;
             continue;
@@ -1267,7 +1351,7 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
                 i32 x = acc[i + j] >> 14;
                 u32 g = 32767;
                 gpos += 16;
-                if (gate_on) g = gpos < half_gate ? 32767u : 0u;
+                if (gate_on) g = gate_open(gpos, gate_per, half_gate) ? 32767u : 0u;
                 if (gamp != g) {
                     i32 d = (i32)g - (i32)gamp;
                     gamp = d > -64 && d < 64 ? g : (u32)((i32)gamp + ((d * 655) >> 15));
@@ -1286,20 +1370,24 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
     }
     // the pass after: the filter, KILL, the level, as each frame always had them, the state in locals
     const u32 mode = e.f_mode, level = e.level_q15, kt = e.kill ? 0u : 32767u;
-    const i32 f = (i32)e.f_coef, q = 20000;
+    const i32 f = (i32)e.f_coef, q = e.f_q;
     i32 lp = e.f_lp, bp = e.f_bp;
     u32 kamp = e.kill_amp, clipped = 0;
     for (u32 j = 0; j < frames; ++j) {
         i32 x = acc[j] >> 14;
-        if (mode) {                       // a state-variable filter
-            lp += (f * bp) >> 14;
-            i32 hp = x - lp - ((q * bp) >> 14);
-            bp += (f * (hp >> 1)) >> 13;
-            if (lp > (1 << 20)) lp = 1 << 20;
-            if (lp < -(1 << 20)) lp = -(1 << 20);
-            if (bp > (1 << 20)) bp = 1 << 20;
-            if (bp < -(1 << 20)) bp = -(1 << 20);
+        if (mode) {                       // a state-variable filter (Chamberlin's), its state held to 4x full scale
+            lp += (f * (bp >> 1)) >> 13;  // (every product under 2^31: f < 2^14, q <= 2^15, the state <= 2^17)
+            if (lp > SVF_MAX) lp = SVF_MAX;
+            if (lp < -SVF_MAX) lp = -SVF_MAX;
+            i32 hp = x - lp - (((q >> 1) * (bp >> 1)) >> 12);
+            if (hp > SVF_MAX) hp = SVF_MAX;
+            if (hp < -SVF_MAX) hp = -SVF_MAX;
+            bp += (f * (hp >> 2)) >> 12;
+            if (bp > SVF_MAX) bp = SVF_MAX;
+            if (bp < -SVF_MAX) bp = -SVF_MAX;
             x = mode == 1u ? lp : hp;
+            if (x > 65535) x = 65535;     // (twice full scale, past the knee's top: x times KILL and LEVEL under 2^31)
+            if (x < -65535) x = -65535;
         }
         if (kamp != kt) {                 // KILL: down in ~1 ms, back in ~1 ms
             i32 d = (i32)kt - (i32)kamp;
@@ -1307,12 +1395,17 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
         }
         if (kamp < 32760u) x = (x * (i32)kamp) >> 15;
         x = (x * (i32)level) >> 15;
-        if (x > 32767) {
-            x = 32767;
-            ++clipped;
-        } else if (x < -32768) {
-            x = -32768;
-            ++clipped;
+        if (x > 24576 || x < -24576) {    // a soft knee from 3/4 of full scale, flat at 5/4 (LOAF BREAKER's limiter and
+            i32 m = x < 0 ? -x : x;       // soft clip, cheaply: the resonance's peaks rounded, not cut)
+            if (m >= 40960) {
+                m = 32767;
+                ++clipped;
+            } else {
+                i32 o = m - 24576;
+                m -= (o * o) >> 15;
+                if (m > 32767) m = 32767;
+            }
+            x = x < 0 ? -m : m;
         }
         out[j] = x * 65536;
     }

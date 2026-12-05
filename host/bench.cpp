@@ -64,7 +64,7 @@ int main() {
         static Engine e;
         init(e);
         Params p;
-        memset(&p, 0, sizeof p);
+        memset(&p, 0, sizeof p); padset_defaults(p.ps);
         p.pattern = c.pattern;
         p.chaos = c.chaos;
         p.rolls = c.rolls;

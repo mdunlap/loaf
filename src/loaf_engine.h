@@ -38,6 +38,31 @@ struct Break {
     char name[13];
 };
 
+// the pads' own settings, tuned with the knobs while a pad is held (LOAF BREAKER's padset and FILTER pad), and
+// BRK FLT's resonance
+enum {
+    PS_ROLL_DIV0, PS_ROLL_DIV1, PS_ROLL_DIV2,   // R8 R16 R32's rates: ROLL_DIVS's (1/4 1/8 1/16 1/32 1/64 1/8T 1/16T 1/32T 3/8 3/16 3/32)
+    PS_ROLL_DECAY,               // 0..90: each repeat this much quieter (%)
+    PS_ROLL_PITCH,               // -12..12 semitones a repeat
+    PS_REV_SPEED,                // 50..200 %
+    PS_FRZ_LEN,                  // 0 the slice, 1 1/2, 2 1/4, 3 1/8
+    PS_FRZ_PITCH,                // -12..12
+    PS_HALF_SPEED,               // 25..75 %
+    PS_STOP,                     // VNL: down in 1/4 1/2 1 2 4 8 16 beats (0..6)
+    PS_SPIN,                     // VNL: back up in 1/4 1/2 1 2 4 8 16ths (0..5)
+    PS_GATE_DIV,                 // 0 1/8, 1 1/16, 2 1/32
+    PS_GATE_LEN,                 // 10..90 % of each
+    PS_RND_AMOUNT,               // 0..100: the chance a step plays a random slice
+    PS_RND_PITCH,                // 0..12 semitones of random pitch
+    PS_FLT_TARGET,               // -50..50: where FLT throws the filter, low-pass to the left, high-pass to the right
+    PS_FLT_RESO,                 // 0..95: its resonance
+    PS_FLT_SPEED,                // 0..100: how fast it gets there
+    PS_RESO,                     // 0..95: BRK FLT's own resonance
+    PS_N
+};
+enum { ROLL_DIVS = 11 };
+void padset_defaults(i32* ps);
+
 // the settings, as the page sets them
 struct Params {
     u32 pattern;     // 0 .. PATTERNS - 1
@@ -49,7 +74,9 @@ struct Params {
     i32 filter;      // -50..50: low-pass to the left, high-pass to the right, 0 none
     u32 level;       // 0..100
     u32 half;        // 1: HALF TIME, the break at half the tempo (LOAF BREAKER's BREAK TIME HALF)
+    i32 ps[PS_N];    // the pads' settings
 };
+void copy_params(Params* to, const Params* from);   // word by word (no memcpy is linked)
 
 // what the page shows, a copy
 struct Status {
@@ -132,7 +159,11 @@ struct Engine {
     // the filter
     i32 f_lp, f_bp;
     u32 f_coef, f_mode;      // Q14; 0 none, 1 low-pass, 2 high-pass
-    i32 throw_idx;           // Q8 index into SVF_F_Q14 for the FLT pad's sweep, 63 << 8 open
+    i32 fpos;                // the filter's place, Q8 of -50..50 (BRK FLT's scale): gliding to BRK FLT or to FLT's TARGET
+    i32 f_q;                 // its damping, Q14 (2 - 2 x resonance)
+    i32 f_seen_pos, f_seen_q;
+    u32 rev_q14, half_q14;   // REV's and HLF's speeds, Q14
+    u32 roll_gain;           // Q22: the roll's next repeat's level
     u32 level_q15;
     u32 kill, kill_amp;      // KILL: the break silent (Q15 fade), the clock running on
     // counters

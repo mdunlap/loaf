@@ -281,8 +281,18 @@ int main(int argc, char** argv) {
         host_banks[k] = banks[k].empty() ? 0 : banks[k].data();
     }
     remove((out_dir + "/loaf.bin").c_str());
+    if (getenv("LOAF_OLD_FILE")) {                           // an older loaf.bin to start from
+        std::vector<u8> old = read_file(getenv("LOAF_OLD_FILE"));
+        FILE* o = fopen((out_dir + "/loaf.bin").c_str(), "wb");
+        fwrite(old.data(), 1, old.size(), o);
+        fclose(o);
+    }
 
     advance(0.2);                                            // the frames decode the bank
+    printf("settings: %s, pattern %u, chaos %u, BRK FLT %d, HALF %u, slots %u %u %u %u %u %u %u %u, slot %u; FLT TARGET %d RESO %d\n",
+           breaks[ui.sel].name, ui.p.pattern, ui.p.chaos, ui.p.filter, ui.p.half, ui.slots[0], ui.slots[1], ui.slots[2], ui.slots[3],
+           ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO]);
+    if (getenv("LOAF_OLD_FILE")) return 0;
     // no run(ON): loaf chosen and on, but its screen not entered since the start (the base says run(ON) only there)
     advance(2.0);
     key_event(7, 1);                                         // stopped: a white key (C, the fifth) at once, held
@@ -308,6 +318,38 @@ int main(int argc, char** argv) {
     advance(0.4);
     key_event(3, 0);
     key_event(22, 0);
+    advance(0.2);
+    // a pad held: K1-K4 tune it (LOAF BREAKER), the page's knobs untouched
+    i32 filter_was = ui.p.filter;
+    key_event(22, 1);                                        // FLT held
+    advance(0.05);
+    turn(1, 8);                                              // RESO +40
+    turn(0, -2);                                             // TARGET -4
+    turn(2, 6);                                              // SPEED +30
+    advance(0.3);
+    shot("page_flt_held", 0);
+    key_event(22, 0);
+    key_event(3, 1);                                         // R16 held
+    advance(0.05);
+    turn(0, 1);                                              // RATE: faster (1/16 to 1/32)
+    turn(3, 6);                                              // DECAY 30
+    turn(2, 2);                                              // PITCH +2
+    advance(0.3);
+    shot("page_r16_held", 0);
+    key_event(3, 0);
+    key_event(8, 1);                                         // REV held: K4 LATCH on
+    advance(0.05);
+    turn(3, 1);
+    advance(0.1);
+    key_event(8, 0);
+    advance(0.3);
+    printf("held pads: FLT TARGET %d RESO %d SPEED %d; R16 RATE %d DECAY %d PITCH %d; REV latched %u; BRK FLT %d (was %d)\n",
+           ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.ps[PS_FLT_SPEED], ui.p.ps[PS_ROLL_DIV1], ui.p.ps[PS_ROLL_DECAY],
+           ui.p.ps[PS_ROLL_PITCH], (pad_latch >> PAD_REV) & 1u, ui.p.filter, filter_was);
+    key_event(8, 1);                                         // REV held again: LATCH off
+    turn(3, -1);
+    key_event(8, 0);
+    advance(0.2);
     key_event(8, 1, 0, 1);                                   // SEL + REV: latched
     key_event(8, 0, 0, 1);
     advance(0.5);

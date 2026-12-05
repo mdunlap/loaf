@@ -54,7 +54,8 @@ enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
 enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 32, BLOCK_LEVEL_6 = 36 };
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
 enum { EV_KEY = 1, EV_BREAK = 2, EV_RUN = 3 };
-enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 2, FILE_WORDS = 24, SLOTS = 8 };
+enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 3, FILE_WORDS = 48, SLOTS = 8, FILE_PS = 20 };
+static_assert(FILE_PS + PS_N <= FILE_WORDS, "the pads' settings fit the file");
 enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
 // the unit's keys as the firmware numbers them (the base's header: 0 help, 6-9 T1-T4, 54-57 the knobs' clicks; the
 // others as the XYZ pack takes them on its page: 10 lift, 11 drop, 12 scissors, 33 REC, 34 PLAY, 35 STOP, 36 / 37 the
@@ -88,6 +89,8 @@ static volatile u32 kill_latch;                           // SEL + R16 (KBR): th
 static volatile u32 pad_latch;                            // SEL + a pad: latched on, a bit a pad
 static volatile u32 sel_presses[10];                      // SEL + a black key: counts the frame function reads (CHS BTM BSQ)
 static volatile u32 sel_down;                             // the black keys whose down was a SEL press, a bit a key
+static volatile u32 pad_focus = 0xff;                     // the pad pressed last: while held, the knobs are its (LOAF BREAKER)
+static volatile u32 pad_turned[PADS * 4];                 // its knobs' detents, by pad and knob
 static volatile u32 rec_held;                             // REC held (watched on the page): PLAY then goes to the tape
 static volatile u32 woken;                                // keys and pulses that told of the sequencer before `run` did
 
@@ -116,18 +119,6 @@ static const u8* adpcm_of[BREAKS_MOST];                   // each break's IMA AD
 static u32 cache_brk[CACHE], cache_used[CACHE], cache_clock;   // each place's break (0xff none), when it was last wanted
 static u8 order[BREAKS_MOST];                             // the breaks by tempo: the blue knob's round
 static u32 banks_found;
-
-static void copy_params(Params* to, const Params* from) {   // word by word: no memcpy is linked
-    to->pattern = from->pattern;
-    to->chaos = from->chaos;
-    to->rolls = from->rolls;
-    to->seed = from->seed;
-    to->pitch = from->pitch;
-    to->gate = from->gate;
-    to->filter = from->filter;
-    to->level = from->level;
-    to->half = from->half;
-}
 
 // a key or a pulse of the clock from an instrument tells that `loaf` plays there: the base says run(ON) only as its
 // screen is entered (and the firmware may stop the player, at the tape's stop, without the screen being entered again)
@@ -179,6 +170,7 @@ extern "C" int loaf_key(const Op1fKey* e) {
             else sel_presses[pad] = sel_presses[pad] + 1u;
         } else if (down) {
             pad_mask |= bit;
+            pad_focus = pad;
         } else if (sel_down & kb) {
             sel_down &= ~kb;                              // the up of a SEL press: nothing held
         } else {
@@ -409,6 +401,11 @@ extern "C" int loaf_input(const Op1fInput* e) OP1F_NAMED("loaf_input");
 extern "C" int loaf_input(const Op1fInput* e) {
     if (e->bytes < (u32)INPUT_LEVEL_4 || !e->mine) return 0;
     if (e->what == (u32)OP1F_TURN && e->key < 4u) {
+        u32 f = pad_focus;
+        if (f < (u32)PADS && ((pad_mask >> f) & 1u)) {    // a pad held: K1-K4 tune it
+            pad_turned[f * 4u + e->key] = pad_turned[f * 4u + e->key] + (u32)(e->turn >> 10);
+            return 1;
+        }
         u32 k = e->key + (e->shift ? 4u : 0u);
         turned[k] = turned[k] + (u32)(e->turn >> 10);     // 1024 a detent
         return 1;
@@ -477,6 +474,7 @@ static struct {
     u32 seen_slot_go[SLOTS], seen_slot_keep[SLOTS], seen_play, seen_stop, seen_cut, seen_prev, seen_next, seen_help;
     u32 seen_page[4], seen_oct[2], seen_oct_zero, seen_sel[10];
     u32 page, help;                                       // the page shown; the shortcuts card on
+    u32 seen_pad[PADS * 4];
     u32 ask_brk;                                          // the break picked goes to the stage once it is decoded
     Params p;
     u32 seen_turn[8], seen_click[4];
@@ -527,6 +525,18 @@ static u32 put_int(char* out, u32 at, i32 v) {
         n = tens;
     } while (n && k < sizeof d);
     while (k && at + 1 < sizeof ui.text) out[at++] = d[--k];
+    out[at] = 0;
+    return at;
+}
+
+static u32 times(char* out, i32 pct) {                    // 150 -> "x1.50" (LOAF BREAKER's speeds)
+    u32 n = pct < 0 ? 0u : (u32)pct, whole = 0, tens = 0;
+    while (n >= 100u) { n -= 100u; ++whole; }            // (by subtraction, as put_int)
+    while (n >= 10u) { n -= 10u; ++tens; }
+    u32 at = put_int(out, put(out, 0, "x"), (i32)whole);
+    out[at++] = '.';
+    out[at++] = (char)('0' + tens);
+    out[at++] = (char)('0' + n);
     out[at] = 0;
     return at;
 }
@@ -685,6 +695,7 @@ static void defaults() {
     ui.p.filter = 0;
     ui.p.level = 80;
     ui.p.half = 0;
+    padset_defaults(ui.p.ps);
     ui.pattern_back = PAT_PRE;                            // the ochre click brings AMEN first
     for (u32 i = 0; i < (u32)SLOTS; ++i) ui.slots[i] = SLOT_FIRST[i];
     ui.slot_now = 0;
@@ -714,13 +725,16 @@ static void load() {
     if (ui.p.filter < -50 || ui.p.filter > 50) ui.p.filter = 0;
     ui.p.level = ui.file[12] <= 100u ? ui.file[12] : 80u;
     ui.pattern_back = ui.file[13] && ui.file[13] < (u32)PATTERNS ? ui.file[13] : (u32)PAT_PRE;
-    if (ui.file[1] >= 2u && got >= (int)sizeof ui.file) {   // version 2: HALF TIME and the slots
+    if (ui.file[1] >= 2u && got >= 24 * 4) {              // version 2 (24 words): HALF TIME and the slots
         ui.p.half = ui.file[14] & 1u;
         for (u32 i = 0; i < (u32)SLOTS; ++i) {
             u32 v = (ui.file[15 + (i >> 2)] >> (8u * (i & 3u))) & 255u;
             ui.slots[i] = v < (u32)PATTERNS ? v : SLOT_FIRST[i];
         }
         ui.slot_now = ui.file[17] < (u32)SLOTS ? ui.file[17] : 0xffu;
+    }
+    if (ui.file[1] >= 3u && got >= (int)(FILE_PS + PS_N) * 4) {   // version 3: the pads' settings (each held to its range when used)
+        for (u32 i = 0; i < (u32)PS_N; ++i) ui.p.ps[i] = (i32)ui.file[FILE_PS + i] - 1000;
     }
     op1f_log(3, LOG_FILE, 31, "loaf: settings read: %s, pattern %s, chaos %u", breaks[ui.sel].name, pattern_name(ui.p.pattern),
              ui.p.chaos);
@@ -744,6 +758,7 @@ static void save(u32 disk) {
     ui.file[14] = ui.p.half;
     for (u32 i = 0; i < (u32)SLOTS; ++i) ui.file[15 + (i >> 2)] |= (ui.slots[i] & 255u) << (8u * (i & 3u));
     ui.file[17] = ui.slot_now;
+    for (u32 i = 0; i < (u32)PS_N; ++i) ui.file[FILE_PS + i] = (u32)(ui.p.ps[i] + 1000);
     int got = op1f_write(&op1f_card_loaf, FOLDER, SAVED, ui.file, sizeof ui.file);
     ui.dirty = 0;
     if (got == (int)sizeof ui.file) ++ui.writes;
@@ -753,13 +768,34 @@ static void save(u32 disk) {
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 // the knobs of each page, without and with SEL (shift): the settings by their numbers
-enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, P_GATE, P_LEVEL, P_HALF };
+enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, P_GATE, P_LEVEL, P_HALF, P_RESO,
+       // a held pad's (LOAF BREAKER's PAD_KNOB): its settings, and LATCH
+       P_RATE, P_RDECAY, P_RPITCH, P_REVSPD, P_FRZLEN, P_FRZPIT, P_HLFSPD, P_STOP, P_SPIN, P_GATERATE, P_GATELEN,
+       P_RNDAMT, P_RNDPIT, P_TARGET, P_FRESO, P_FSPEED, P_LATCH };
+static const u8 PAD_KNOBS[PADS][4] = {
+    {P_RATE, P_FILTER, P_RPITCH, P_RDECAY}, {P_RATE, P_FILTER, P_RPITCH, P_RDECAY}, {P_RATE, P_FILTER, P_RPITCH, P_RDECAY},
+    {P_REVSPD, P_NONE, P_NONE, P_LATCH},       // REV
+    {P_FRZLEN, P_FRZPIT, P_NONE, P_LATCH},     // FRZ
+    {P_HLFSPD, P_NONE, P_NONE, P_LATCH},       // HLF
+    {P_NONE, P_LATCH, P_STOP, P_SPIN},         // VNL
+    {P_GATERATE, P_GATELEN, P_NONE, P_LATCH},  // GAT
+    {P_RNDAMT, P_RNDPIT, P_NONE, P_LATCH},     // RND
+    {P_TARGET, P_FRESO, P_FSPEED, P_LATCH},    // FLT
+};
+static const char* const PAD_TITLE[PADS] = {"R8 ROLL", "R16 ROLL", "R32 ROLL", "REVERSE", "FREEZE", "HALF SPEED",
+                                            "VINYL BREAK", "GATE", "RANDOM", "FILTER"};
+static const char* const ROLL_NAME[ROLL_DIVS] = {"1/4", "1/8", "1/16", "1/32", "1/64", "1/8T", "1/16T", "1/32T", "3/8", "3/16", "3/32"};
+static const u8 ROLL_ORDER[ROLL_DIVS] = {8, 0, 9, 1, 10, 2, 3, 4, 5, 6, 7};   // RATE: 3/8 1/4 3/16 1/8 3/32 1/16 1/32 1/64, the triplets
+static const char* const FRZ_NAME[4] = {"SLICE", "1/2", "1/4", "1/8"};
+static const char* const STOP_NAME[7] = {"0.25 BT", "0.5 BT", "1 BT", "2 BT", "4 BT", "8 BT", "16 BT"};
+static const char* const SPIN_NAME[6] = {"0.25 ST", "0.5 ST", "1 ST", "2 ST", "4 ST", "8 ST"};   // (16ths, as LOAF BREAKER)
+static const char* const GATE_NAME[3] = {"1/8", "1/16", "1/32"};
 static const u8 PAGE_KNOBS[PAGES][2][4] = {
     {{P_BREAK, P_PATTERN, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},    // HOME › PERFORM
     {{P_CHAOS, P_ROLLS, P_SEED, P_PATTERN}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},       // HOME › CHAOS
     {{P_PATTERN, P_HALF, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},     // SEQ › BRK SEQ
     {{P_PITCH, P_GATE, P_LEVEL, P_BREAK}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},         // EDIT › BREAK
-    {{P_LEVEL, P_FILTER, P_GATE, P_HALF}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},        // LFO › MIX
+    {{P_LEVEL, P_FILTER, P_RESO, P_HALF}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},        // LFO › MIX
 };
 static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "SEQ BRK SEQ", "EDIT BREAK", "LFO MIX"};
 
@@ -784,9 +820,41 @@ static u32 turn_param(u32 id, i32 d) {                    // a knob's detents; 1
     case P_GATE: ui.p.gate = (u32)clampi((i32)ui.p.gate + 5 * d, 5, 100); break;
     case P_LEVEL: ui.p.level = (u32)clampi((i32)ui.p.level + 2 * d, 0, 100); break;
     case P_HALF: ui.p.half = d > 0 ? 1u : 0u; break;
+    case P_RESO: ui.p.ps[PS_RESO] = clampi(ui.p.ps[PS_RESO] + 5 * d, 0, 95); break;
+    case P_RDECAY: ui.p.ps[PS_ROLL_DECAY] = clampi(ui.p.ps[PS_ROLL_DECAY] + 5 * d, 0, 90); break;
+    case P_RPITCH: ui.p.ps[PS_ROLL_PITCH] = clampi(ui.p.ps[PS_ROLL_PITCH] + d, -12, 12); break;
+    case P_REVSPD: ui.p.ps[PS_REV_SPEED] = clampi(ui.p.ps[PS_REV_SPEED] + 10 * d, 50, 200); break;
+    case P_FRZLEN: ui.p.ps[PS_FRZ_LEN] = clampi(ui.p.ps[PS_FRZ_LEN] + d, 0, 3); break;
+    case P_FRZPIT: ui.p.ps[PS_FRZ_PITCH] = clampi(ui.p.ps[PS_FRZ_PITCH] + d, -12, 12); break;
+    case P_HLFSPD: ui.p.ps[PS_HALF_SPEED] = clampi(ui.p.ps[PS_HALF_SPEED] + 5 * d, 25, 75); break;
+    case P_STOP: ui.p.ps[PS_STOP] = clampi(ui.p.ps[PS_STOP] + d, 0, 6); break;
+    case P_SPIN: ui.p.ps[PS_SPIN] = clampi(ui.p.ps[PS_SPIN] + d, 0, 5); break;
+    case P_GATERATE: ui.p.ps[PS_GATE_DIV] = clampi(ui.p.ps[PS_GATE_DIV] + d, 0, 2); break;
+    case P_GATELEN: ui.p.ps[PS_GATE_LEN] = clampi(ui.p.ps[PS_GATE_LEN] + 5 * d, 10, 90); break;
+    case P_RNDAMT: ui.p.ps[PS_RND_AMOUNT] = clampi(ui.p.ps[PS_RND_AMOUNT] + 5 * d, 0, 100); break;
+    case P_RNDPIT: ui.p.ps[PS_RND_PITCH] = clampi(ui.p.ps[PS_RND_PITCH] + d, 0, 12); break;
+    case P_TARGET: ui.p.ps[PS_FLT_TARGET] = clampi(ui.p.ps[PS_FLT_TARGET] + 2 * d, -50, 50); break;
+    case P_FRESO: ui.p.ps[PS_FLT_RESO] = clampi(ui.p.ps[PS_FLT_RESO] + 5 * d, 0, 95); break;
+    case P_FSPEED: ui.p.ps[PS_FLT_SPEED] = clampi(ui.p.ps[PS_FLT_SPEED] + 5 * d, 0, 100); break;
     default: break;
     }
     return 0;
+}
+
+static void turn_pad(u32 pad, u32 k, i32 d) {             // a held pad's knob
+    u32 id = PAD_KNOBS[pad][k];
+    if (id == P_RATE) {                                   // RATE: this roll pad's, longest first
+        i32 at = 0, cur = ui.p.ps[PS_ROLL_DIV0 + pad];
+        while (at < ROLL_DIVS && ROLL_ORDER[at] != cur) ++at;
+        if (at >= ROLL_DIVS) at = 3;
+        ui.p.ps[PS_ROLL_DIV0 + pad] = ROLL_ORDER[clampi(at + d, 0, ROLL_DIVS - 1)];   // right: shorter (LOAF BREAKER's)
+    } else if (id == P_LATCH) {                           // LATCH: right on, left off
+        u32 was = op1f_mask();
+        pad_latch = d > 0 ? (pad_latch | (1u << pad)) : (pad_latch & ~(1u << pad));
+        op1f_unmask(was);
+    } else {
+        turn_param(id, d);
+    }
 }
 
 static u32 counted(volatile u32* now, u32* seen) {        // presses since the last look
@@ -804,6 +872,14 @@ static void knobs(u32 ms) {
         if (!d) continue;
         changed = 1;
         brk |= turn_param(PAGE_KNOBS[ui.page][k >> 2][k & 3u], d);
+    }
+    for (u32 pk = 0; pk < (u32)PADS * 4u; ++pk) {         // a held pad's knobs
+        u32 t = pad_turned[pk];
+        i32 d = (i32)(t - ui.seen_pad[pk]);
+        ui.seen_pad[pk] = t;
+        if (!d) continue;
+        changed = 1;
+        turn_pad(pk >> 2, pk & 3u, d);
     }
     for (u32 k = 0; k < 4u; ++k) {                        // their clicks
         if (!counted(&clicks[k], &ui.seen_click[k])) continue;
@@ -960,13 +1036,44 @@ static void param_text(u32 id, char* out) {
     case P_GATE: if (ui.p.gate < 100u) put_int(out, 0, (i32)ui.p.gate); else put(out, 0, "OFF"); break;
     case P_LEVEL: put_int(out, 0, (i32)ui.p.level); break;
     case P_HALF: put(out, 0, ui.p.half ? "HALF" : "NORMAL"); break;
+    case P_RESO: put(out, put_int(out, 0, ui.p.ps[PS_RESO]), "%"); break;
+    case P_RDECAY:
+        if (ui.p.ps[PS_ROLL_DECAY]) put(out, put_int(out, put(out, 0, "DOWN "), ui.p.ps[PS_ROLL_DECAY]), "%");
+        else put(out, 0, "OFF");
+        break;
+    case P_RPITCH: case P_FRZPIT:
+        {
+            i32 v = ui.p.ps[id == P_RPITCH ? PS_ROLL_PITCH : PS_FRZ_PITCH];
+            put(out, put_int(out, put(out, 0, v > 0 ? "+" : ""), v), "ST");
+        }
+        break;
+    case P_REVSPD: times(out, ui.p.ps[PS_REV_SPEED]); break;
+    case P_FRZLEN: put(out, 0, FRZ_NAME[clampi(ui.p.ps[PS_FRZ_LEN], 0, 3)]); break;
+    case P_HLFSPD: times(out, ui.p.ps[PS_HALF_SPEED]); break;
+    case P_STOP: put(out, 0, STOP_NAME[clampi(ui.p.ps[PS_STOP], 0, 6)]); break;
+    case P_SPIN: put(out, 0, SPIN_NAME[clampi(ui.p.ps[PS_SPIN], 0, 5)]); break;
+    case P_GATERATE: put(out, 0, GATE_NAME[clampi(ui.p.ps[PS_GATE_DIV], 0, 2)]); break;
+    case P_GATELEN: put(out, put_int(out, 0, ui.p.ps[PS_GATE_LEN]), "%"); break;
+    case P_RNDAMT: put(out, put_int(out, 0, ui.p.ps[PS_RND_AMOUNT]), "%"); break;
+    case P_RNDPIT: put(out, put_int(out, 0, ui.p.ps[PS_RND_PITCH]), "ST"); break;
+    case P_TARGET:
+        {
+            i32 v = ui.p.ps[PS_FLT_TARGET];
+            if (!v) put(out, 0, "OFF");
+            else put_int(out, put(out, 0, v < 0 ? "LP " : "HP "), v < 0 ? -v : v);
+        }
+        break;
+    case P_FRESO: put(out, put_int(out, 0, ui.p.ps[PS_FLT_RESO]), "%"); break;
+    case P_FSPEED: put(out, put_int(out, 0, ui.p.ps[PS_FLT_SPEED]), "%"); break;
     default: break;
     }
 }
 
 static const char* param_name(u32 id) {
-    static const char* const N[] = {"", "BREAK", "PATTERN", "CHAOS", "ROLLS", "SEED", "BRK FLT", "PITCH", "GATE", "LEVEL", "BREAK TIME"};
-    return id <= (u32)P_HALF ? N[id] : "";
+    static const char* const N[] = {"", "BREAK", "PATTERN", "CHAOS", "ROLLS", "SEED", "BRK FLT", "PITCH", "GATE", "LEVEL", "BREAK TIME", "RESO",
+                                    "RATE", "DECAY", "PITCH", "SPEED", "LENGTH", "PITCH", "SPEED", "STOP", "SPIN UP", "RATE", "LENGTH",
+                                    "AMOUNT", "PITCH", "TARGET", "RESO", "SPEED", "LATCH"};
+    return id <= (u32)P_LATCH ? N[id] : "";
 }
 
 static u32 param_lit(u32 id) {
@@ -1158,7 +1265,21 @@ static void paint(void* c, u32 shift) {
         put_int(ui.text, 0, (i32)s2 + 1);
         text_mid(c, x + 15, 161, ui.text, lit ? BLACK : dim ? MID : WHITE, 2);
     }
-    // the knobs of the page (with SEL, their second set)
+    // the knobs: a held pad's (LOAF BREAKER: K1-K4 tune the pad held), else the page's (with SEL, their second set)
+    u32 fp = pad_focus;
+    if (fp < (u32)PADS && ((pad_mask >> fp) & 1u)) {
+        op1f_paint_box(c, 0, 176, 480, 9, BLACK);
+        text_at(c, 8, 177, PAD_TITLE[fp], AMBER, 1);
+        for (u32 k = 0; k < 4u; ++k) {
+            u32 id = PAD_KNOBS[fp][k];
+            if (id == P_NONE) continue;
+            if (id == P_LATCH) put(ui.text, 0, (pad_latch >> fp) & 1u ? "ON" : "OFF");
+            else if (id == P_RATE) put(ui.text, 0, ROLL_NAME[clampi(ui.p.ps[PS_ROLL_DIV0 + fp], 0, ROLL_DIVS - 1)]);
+            else param_text(id, ui.text);
+            card(c, 4 + (i32)k * 120, param_name(id), ui.text, KNOB_COLOUR[k], id == P_LATCH ? (pad_latch >> fp) & 1u : 1u);
+        }
+        return;
+    }
     for (u32 k = 0; k < 4u; ++k) {
         u32 id = PAGE_KNOBS[ui.page][shift ? 1 : 0][k];
         if (id == P_NONE) continue;

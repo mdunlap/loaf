@@ -49,6 +49,24 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
   (vinyl stop), **GAT**, **RND**, **FLT** (filter throw). With **SEL (shift)** held they are a second layer: **CHS**
   (CHAOS off / on), **KBR** (kill the break, on / off), **BTM** (BREAK TIME: NORMAL / HALF), **BSQ** (BRK SEQ off /
   on), and **REV FRZ HLF GAT RND FLT** latched (a press on, the next off).
+- **Hold a black key and turn K1–K4** to tune that pad, as on LOAF BREAKER (the cards show its settings while it is
+  held, and they are saved):
+
+| Pad held | K1 (blue) | K2 (ochre) | K3 (grey) | K4 (red) |
+| --- | --- | --- | --- | --- |
+| R8 / R16 / R32 | RATE (3/8 … 1/64, the triplets last) | BRK FLT | PITCH (a step a repeat) | DECAY (each repeat quieter) |
+| REV | SPEED (x0.50–x2.00) | | | LATCH |
+| FRZ | LENGTH (SLICE, 1/2, 1/4, 1/8) | PITCH | | LATCH |
+| HLF | SPEED (x0.25–x0.75) | | | LATCH |
+| VNL | | LATCH | STOP (0.25–16 beats) | SPIN UP (0.25–8 16ths) |
+| GAT | RATE (1/8, 1/16, 1/32) | LENGTH (10–90 %) | | LATCH |
+| RND | AMOUNT (the chance a step is random) | PITCH (random, ± semitones) | | LATCH |
+| FLT | TARGET (LP 50 … HP 50; LOAF BREAKER's −0.92 is LP 46) | RESO (0–95 %) | SPEED (how fast it gets there) | LATCH |
+
+  LOAF BREAKER's rolls have DRUM FLT on K3 and FLT has THRU on K4; there are no drums here, so K3 is the roll's pitch
+  and K4 FLT's LATCH. The filter is LOAF BREAKER's: BRK FLT glides in about 80 ms, FLT throws it to its TARGET at its
+  SPEED with its RESO, and lets go back to BRK FLT. Its peaks are rounded by a soft knee from 3/4 of full scale (LOAF
+  BREAKER has a limiter there).
 
 ### LOAF BREAKER's buttons on the OP-1 field (on LOAF's page)
 
@@ -61,7 +79,7 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
 | T1 | HOME | PERFORM; T1 again: CHAOS |
 | T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, the 8 slots, BREAK TIME |
 | T3 | EDIT | SOUNDS › BREAK: pitch, gate, level |
-| T4 | LFO | MIX: level, filter |
+| T4 | LFO | MIX: level, filter, its resonance |
 | 1–8 | BRK SEQ's patterns | Slots: BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE, AMEN CUT to start; a pattern comes in at the next bar |
 | lift / drop | ALGORITHM | The break before / after (by tempo; at the next bar) |
 | scissors | CHS | CHAOS off / on |
@@ -76,7 +94,7 @@ The knobs, by page (with SEL: the second line):
 | HOME › CHAOS | CHAOS | ROLLS | SEED | PATTERN |
 | SEQ › BRK SEQ | PATTERN | BREAK TIME | CHAOS | BRK FLT |
 | EDIT › BREAK | PITCH | GATE | LEVEL | BREAK |
-| LFO › MIX | LEVEL | BRK FLT | GATE | BREAK TIME |
+| LFO › MIX | LEVEL | BRK FLT | RESO | BREAK TIME |
 
 Knob clicks: on BREAK, RUN / STOP; on PATTERN, the pattern off and back; on CHAOS or SEED, the next SEED; on
 BRK FLT, PITCH or BREAK TIME, back to the middle / 0 / NORMAL.
@@ -104,6 +122,17 @@ stages, before `loaf` by name, take the 174,000 cycles; the log names them). The
 begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
+
+Version 6 (this one): version 5's cheaper stage, and the held pads' knobs. On the host every setting was played at its
+ends on three breaks (the `padset` scenario), the filter's stability checked at every cutoff and resonance (its
+damping is held under Chamberlin's limit), all scenarios run under the address and undefined-behaviour sanitizers, and
+the glue test holds FLT, R16 and REV and turns their knobs (the page's own knobs untouched; an older `loaf.bin` still
+read). Version 5's engine is bit for bit version 4's (64 runs); version 6 differs where the filter is in use.
+
+Version 5 against version 4, on the host (Blackfin instructions a block, estimated): the loop 7,993 → ~3,000,
+filter 9,855 → ~5,500, CHAOS + BRK SEQ 9,260 → ~5,800, pads 11,625 → ~8,000. On the unit version 4 averaged about
+24,000 cycles and peaked at 41,000 (the base switches a stage off after 8 calls in a second over 34,000).
+
 
 Built with open-field's own tools and its pinned Blackfin toolchain (open-xy `f10f6bd`), against open-field `8ea4efc` (base 56) and LOAF BREAKER `2c28756`.
 
