@@ -81,6 +81,16 @@ extern "C" void op1f_paint_mask(void* c, int x, int y, int w, int h, const unsig
             k->px[Y * 480 + X] = (unsigned short)mix(k->px[Y * 480 + X], colour, cover[j * stride + i]);
         }
 }
+extern "C" void op1f_paint_block(void* c, int x, int y, int w, int h, const unsigned short* pixels, int stride, int key) {
+    Canvas* k = (Canvas*)c;
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            int X = x + i, Y = y + j;
+            unsigned short p = pixels[j * stride + i];
+            if (X < 0 || X >= 480 || Y < 0 || Y >= 224 || (key >= 0 && p == (unsigned short)key)) continue;
+            k->px[Y * 480 + X] = p;
+        }
+}
 extern "C" int op1f_paint_text(void* c, int x, int y, const char* text, unsigned colour, int scale) {
     Canvas* k = (Canvas*)c;
     char line[256];
@@ -155,8 +165,8 @@ static void advance(double seconds) {                        // blocks and frame
             b.block = block_no;
             loaf_process(&b);
             for (int i = 0; i < 64; ++i) {               // the instruments go into the master's sum
-                ml[i] += l[i] >> 1;
-                mr[i] += r[i] >> 1;
+                ml[i] += l[i];
+                mr[i] += r[i];
             }
         }
         {
@@ -307,12 +317,18 @@ int main(int argc, char** argv) {
     press(K_T2);                                             // SEQ: BRK SEQ's page
     advance(0.6);
     shot("page_brkseq", 0);
-    press(K_DROP);                                           // the next break (at the bar)
+    for (int k = 0; k < 6; ++k) press(K_DROP);               // six breaks on at once: decoded as they are needed, the last at the bar
+    advance(0.05);
+    printf("picked %s, playing %s, %u decoded so far\n", breaks[ui.sel].name, st_break < nbreaks ? breaks[st_break].name : "-", decoded);
     press(K_RIGHT);                                          // OCT+: pitch +1
     press(K_T1);                                             // HOME
     turn(3, -15);                                            // FILTER LP 30
     advance(3.0);
     shot("page_home", 0);
+    printf("picked %s, playing %s, waiting %s, %u decoded; the cache:", breaks[ui.sel].name, st_break < nbreaks ? breaks[st_break].name : "-",
+           st_pending < nbreaks ? breaks[st_pending].name : "-", decoded);
+    for (u32 c = 0; c < (u32)CACHE; ++c) printf(" %s", cache_brk[c] < nbreaks ? breaks[cache_brk[c]].name : "-");
+    printf("\n");
     press(K_HELP);
     shot("page_help", 0);
     press(K_HELP);

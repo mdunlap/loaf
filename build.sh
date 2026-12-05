@@ -8,9 +8,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OF="${OPEN_FIELD:-$HOME/open-field-work/open-field}"
 LB="${LOAF_BREAKER:-$HOME/open-field-work/loaf-breaker}"
-VERSION="${LOAF_VERSION:-3}"
+VERSION="${LOAF_VERSION:-4}"
 BREAKS_VERSION="${LOAF_BREAKS_VERSION:-2}"   # the packs of breaks: their content, not loaf's code
-CYCLES="${LOAF_CYCLES:-30000}"
+CYCLES="${LOAF_CYCLES:-14000}"        # the master input stage, which plays the break
+OUT_CYCLES="${LOAF_OUT_CYCLES:-1000}" # the instrument stage, which only adds the block played (counted twice)
+CACHE="${LOAF_CACHE:-5}"             # breaks decoded at once
 mkdir -p "$HERE/build" "$HERE/out"
 
 if [ "${1:-}" = host ]; then
@@ -36,15 +38,16 @@ fi
 BANK="$HERE/build/bank44.bin"
 python3 "$HERE/tools/extract_tables.py" "$LB" >/dev/null
 python3 "$HERE/tools/split_bank.py" "$BANK" "$HERE/build"
-# the memory: every break of the three banks decoded (the whole bank's breaks, 32-byte aligned each)
-MEMORY=$(python3 - "$BANK" <<'PY'
+# the memory: CACHE places, each as long as the longest break, and the page's waveform picture (464 x 88 x 2 bytes)
+PLACE=$(python3 - "$BANK" <<'PY'
 import struct, sys
 b = open(sys.argv[1], 'rb').read()
 n = struct.unpack_from('<H', b, 6)[0]
-print(sum((struct.unpack_from('<I', b, 16 + 168 * i + 20)[0] * 2 + 31) & ~31 for i in range(n)))
+print((max(struct.unpack_from('<I', b, 16 + 168 * i + 20)[0] for i in range(n)) * 2 + 31) & ~31)
 PY
 )
-printf '// made by build.sh\n#pragma once\n#define LOAF_MEMORY_BYTES %su\n' "$MEMORY" > "$HERE/build/loaf_config.h"
+MEMORY=$((CACHE * PLACE + 464 * 88 * 2))
+printf '// made by build.sh\n#pragma once\n#define LOAF_MEMORY_BYTES %su\n#define LOAF_PLACE_BYTES %su\n#define LOAF_CACHE_BREAKS %s\n' "$MEMORY" "$PLACE" "$CACHE" > "$HERE/build/loaf_config.h"
 bank_s() {   # symbol, bank file, assembly file
     printf '    .section .rodata\n    .align 4\n    .global %s\n    .type %s, STT_OBJECT\n%s:\n    .incbin "%s"\n    .align 4\n' "$1" "$1" "$1" "$2" > "$3"
 }
@@ -73,7 +76,7 @@ for f in "$HERE"/build/bank_[0-9]*.bin; do
 }
 JSON
 done
-sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@CYCLES@|$CYCLES|" \
+sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@CYCLES@|$CYCLES|" -e "s|@OUT_CYCLES@|$OUT_CYCLES|" \
     "$HERE/pack/recipe.in.json" > "$HERE/build/recipe.json"
 cd "$OF"
 rm -f "$HERE/build/loaf_card.s" "$HERE/out/loaf.pack"

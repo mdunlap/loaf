@@ -40,16 +40,13 @@ extern "C" const unsigned char __attribute__((weak)) loaf_bank_2[] OP1F_NAMED("l
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_3[] OP1F_NAMED("loaf_bank_3");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_4[] OP1F_NAMED("loaf_bank_4");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_5[] OP1F_NAMED("loaf_bank_5");
-// the decoded breaks need more than 16 MiB in one ask: base 41 or later (an older base leaves the pack out, naming it)
-extern "C" const unsigned op1f_memory_2 OP1F_NAMED("op1f_memory_2");
 static const unsigned char* const BANKS[5] = {&loaf_bank[0], &loaf_bank_2[0], &loaf_bank_3[0], &loaf_bank_4[0], &loaf_bank_5[0]};
 #else
 extern const unsigned char* host_banks[5];                // the host tests' stand-ins (host/glue_test.cpp)
 #define BANKS host_banks
-static const unsigned op1f_memory_2 = 1;
 #endif
 
-enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_STAGE = 2, ASK_MASTER = 3, FOLDER = 0 };
+enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_MASTER = 2, ASK_INST = 3, FOLDER = 0 };
 enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
 enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 32, BLOCK_LEVEL_6 = 36 };
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
@@ -98,15 +95,22 @@ static volatile u32 params_seq;
 static volatile i32 st_step = -1, st_slice = -1, st_key = -1, st_roll = -1;
 static volatile u32 st_nsteps, st_pos, st_pads, st_running, st_tape = 256, st_break = 0xff, st_blocks, st_clipped;
 static volatile u32 st_why;                               // why the loop runs: 1 tape, 2 MIDI, 3 its own
-static volatile u32 st_where;                             // where the last block was played: 1 the instrument, 2 the master
+static volatile u32 st_where;                             // where the last block went out: 1 the instrument, 2 the master
+static volatile u32 st_pending = 0xff;                    // the break waiting for the bar line, 0xff none
 static volatile u32 st_inst_calls, st_master_calls;       // the stages' calls, for the page's line
 
 // the bank, decoded into working memory by the frame function
+// the bank: every break's slot read at the start; its audio decoded into one of CACHE places of the working memory when
+// it is picked (or is a neighbour of the one picked), a place taken back from a break that is neither playing, waiting
+// for the bar line, picked, nor just asked for
+enum { CACHE = LOAF_CACHE_BREAKS };
 static Break breaks[BREAKS_MOST];
-static volatile u32 ready[BREAKS_MOST];
-static u32 nbreaks, bank_ok, decoded, mem_need;
-static u32 offsets[BREAKS_MOST];                          // each break's place in the working memory, bytes
+static volatile u32 ready[BREAKS_MOST];                   // 1: decoded in a place of the cache, its roles heard
+static u8 place_of[BREAKS_MOST];                          // its place in the cache, 0xff none
+static u8 roles_heard[BREAKS_MOST];
+static u32 nbreaks, bank_ok, decoded;
 static const u8* adpcm_of[BREAKS_MOST];                   // each break's IMA ADPCM, in its bank
+static u32 cache_brk[CACHE], cache_used[CACHE], cache_clock;   // each place's break (0xff none), when it was last wanted
 static u8 order[BREAKS_MOST];                             // the breaks by tempo: the blue knob's round
 static u32 banks_found;
 
@@ -228,7 +232,7 @@ static Engine eng;
 static u32 eng_ready, last_playing, seen_jumps, seen_ticks, seen_params = 0xffffffffu, tick_age = 0xffff, since_start;
 static u8 key_slice_of[24];                               // the slice each white key began, for its up
 
-static void play_block(const Op1fBlock* now, u32 host) {
+static void play_block(u32 host, i32* left, i32* right, u32 frames, u32 period, u32 transport) {
     if (!eng_ready) {
         init(eng);
         for (u32 i = 0; i < 24u; ++i) key_slice_of[i] = 0xff;
@@ -285,7 +289,7 @@ static void play_block(const Op1fBlock* now, u32 host) {
     u32 t = ticks;
     tick_age = t != seen_ticks ? 0u : (tick_age < 0xffffu ? tick_age + 1u : tick_age);
     seen_ticks = t;
-    u32 playing = now->playing ? 1u : 0u, why = 0;
+    u32 playing = transport ? 1u : 0u, why = 0;
     if (on) {
         if (playing) why = 1;
         else if (tick_clock == (u32)OP1F_CLOCK_MIDI && tick_age < 64u) why = 2;
@@ -302,7 +306,7 @@ static void play_block(const Op1fBlock* now, u32 host) {
     } else if (!why && eng.running) run(eng, 0);
     if (since_start < 0xffffu) ++since_start;
     st_why = why;
-    if (on || sounding(eng)) render(eng, now->left, now->right, now->frames, now->period);
+    if (on || sounding(eng)) render(eng, left, right, frames, period);
     Status s;
     status(eng, &s);
     st_step = s.step;
@@ -317,7 +321,8 @@ static void play_block(const Op1fBlock* now, u32 host) {
     st_blocks = st_blocks + 1u;
     st_clipped = eng.clipped;
     static const Break* seen_brk;
-    if (s.brk != seen_brk) {                              // which break, for the page: looked for when it changes
+    static const Break* seen_pending;
+    if (s.brk != seen_brk) {                              // which break, for the page and the cache: looked for when it changes
         seen_brk = s.brk;
         for (u32 i = 0; i < nbreaks; ++i)
             if (&breaks[i] == s.brk) {
@@ -325,29 +330,60 @@ static void play_block(const Op1fBlock* now, u32 host) {
                 break;
             }
     }
+    if (eng.pending != seen_pending) {
+        seen_pending = eng.pending;
+        u32 pi = 0xff;
+        for (u32 i = 0; i < nbreaks; ++i)
+            if (&breaks[i] == eng.pending) {
+                pi = i;
+                break;
+            }
+        st_pending = pi;
+    }
 }
 
-static volatile u32 inst_played;                          // the instrument's stage played a block since the master's last call
+// The sound's way out. The base gives all the packs' stages 174,000 cycles a block together (a stage at the
+// instruments counted twice), and other packs may hold most of them: so the break is played at the master's input,
+// one stage, into a block of its own (`pipe`), and goes out one block later (1.45 ms): into the drum's output (or the
+// synth's) by a stage there that only adds it, so that it goes where the instrument goes (the tape too), or, when that
+// stage was not called or not given its cycles, into the master's input by the master's own stage. Each block goes out
+// once, in one of the two, whatever order the firmware calls them in.
+enum { PIPE = 64 };
+static i32 pipe_l[PIPE], pipe_r[PIPE];
+static volatile u32 pipe_full, pipe_frames;
+
+static void pipe_out(const Op1fBlock* now, u32 where) {
+    u32 n = pipe_frames < now->frames ? pipe_frames : now->frames;
+    for (u32 i = 0; i < n; ++i) {
+        i32 a = now->left[i], b = pipe_l[i];
+        u32 sl = (u32)a + (u32)b;
+        now->left[i] = (i32)(~((u32)a ^ (u32)b) & ((u32)a ^ sl)) < 0 ? (a < 0 ? (i32)0x80000000u : 0x7fffffff) : (i32)sl;
+        a = now->right[i];
+        b = pipe_r[i];
+        sl = (u32)a + (u32)b;
+        now->right[i] = (i32)(~((u32)a ^ (u32)b) & ((u32)a ^ sl)) < 0 ? (a < 0 ? (i32)0x80000000u : 0x7fffffff) : (i32)sl;
+    }
+    pipe_full = 0;
+    st_where = where;
+}
 
 extern "C" void loaf_process(const Op1fBlock* now) OP1F_NAMED("loaf_process");
 extern "C" void loaf_process(const Op1fBlock* now) {
     if (now->bytes < (u32)BLOCK_LEVEL_6) return;
     u32 host = run_host;
-    if (host >= (u32)HOSTS) return;
-    if (now->point == (u32)OP1F_AT_INSTRUMENT) {
-        if (now->host != host) return;
+    if (now->point == (u32)OP1F_AT_INSTRUMENT) {          // the drum's (or synth's) output: the block played, added
+        if (host >= (u32)HOSTS || now->host != host) return;
         st_inst_calls = st_inst_calls + 1u;
-        play_block(now, host);
-        inst_played = 1;
-        st_where = 1;
-    } else if (now->point == (u32)OP1F_AT_MASTER_IN) {
+        if (pipe_full) pipe_out(now, 1);
+    } else if (now->point == (u32)OP1F_AT_MASTER_IN) {    // the master's input: the next block played
         st_master_calls = st_master_calls + 1u;
-        if (inst_played) {                                // played at the instrument already: nothing here
-            inst_played = 0;
-            return;
-        }
-        play_block(now, host);
-        st_where = 2;
+        if (pipe_full) pipe_out(now, 2);                  // the instrument's stage did not take the last one
+        if (host >= (u32)HOSTS) return;
+        u32 n = now->frames < (u32)PIPE ? now->frames : (u32)PIPE;
+        for (u32 i = 0; i < n; ++i) pipe_l[i] = pipe_r[i] = 0;
+        play_block(host, pipe_l, pipe_r, n, now->period, now->playing);
+        pipe_frames = n;
+        pipe_full = 1;
     }
 }
 
@@ -434,6 +470,7 @@ static struct {
     u32 seen_slot_go[SLOTS], seen_slot_keep[SLOTS], seen_play, seen_stop, seen_cut, seen_prev, seen_next, seen_help;
     u32 seen_page[4], seen_oct[2], seen_oct_zero, seen_sel[10];
     u32 page, help;                                       // the page shown; the shortcuts card on
+    u32 ask_brk;                                          // the break picked goes to the stage once it is decoded
     Params p;
     u32 seen_turn[8], seen_click[4];
     u32 changed_at, dirty, writes;
@@ -443,8 +480,10 @@ static struct {
     char text[40];
 } ui;
 
-static u8 column[464];                                    // the break's picture: each column's half height
 enum { WAVE_X = 8, WAVE_Y = 40, WAVE_W = 464, WAVE_H = 88 };
+// the break's picture, WAVE_W x WAVE_H pixels behind the cache in the working memory: drawn in one call (op1f_paint_block),
+// its black pixels left out so that the slices' colours show under it
+static unsigned short* wave_px() { return (unsigned short*)(ui.memory + (u32)CACHE * (u32)LOAF_PLACE_BYTES); }
 
 static const unsigned BLACK = OP1F_COLOUR(0, 0, 0);
 static const unsigned WHITE = OP1F_COLOUR(0xff, 0xff, 0xff);
@@ -515,8 +554,9 @@ static u32 read_one(const u8* b, u32 at) {
         }
         k->slice[k->nslices] = k->len;
         adpcm_of[nbreaks] = b + off;
-        offsets[nbreaks] = at;
-        at += (k->len * 2u + 31u) & ~31u;
+        place_of[nbreaks] = 0xff;
+        if (k->len * 2u > (u32)LOAF_PLACE_BYTES) k->len = LOAF_PLACE_BYTES >> 1;   // (never: build.sh sizes the places)
+        if (k->len > at) at = k->len;
         ++nbreaks;
     }
     ++banks_found;
@@ -538,60 +578,78 @@ static void read_bank() {
         order[j] = v;
     }
     bank_ok = nbreaks != 0;
-    mem_need = at;
-    op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s), %u bytes once decoded, of %u asked (base 41's memory: %u)",
-             nbreaks, banks_found, at, (u32)LOAF_MEMORY_BYTES, op1f_memory_2);
+    for (u32 c = 0; c < (u32)CACHE; ++c) cache_brk[c] = 0xff;
+    op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s), the longest %u samples; a cache of %u breaks", nbreaks, banks_found,
+             at, (u32)CACHE);
 }
 
-static void decode_break(u32 i) {
-    if (i >= nbreaks || ready[i] || !ui.memory) return;
-    Break* k = &breaks[i];
-    if (offsets[i] + k->len * 2u > (u32)LOAF_MEMORY_BYTES) {   // (banks bigger than the memory asked for: left out)
-        ready[i] = 2;
-        ++decoded;
-        return;
-    }
-    i16* pcm = (i16*)(ui.memory + offsets[i]);
-    adpcm_decode(adpcm_of[i], pcm, k->len);
-    k->pcm = pcm;
-    auto_roles(k);
-    ready[i] = 1;
-    ++decoded;
+static volatile u32 queued_brk = 0xff;                   // the break last asked of the stage (EV_BREAK)
+
+static u32 kept(u32 brk) {                                 // a break whose place must not be taken
+    return brk == ui.sel || brk == st_break || brk == st_pending || brk == queued_brk;
 }
 
-// the background decoding: a part of a break a frame, so that no frame waits long
-enum { PART_SAMPLES = 49152 };                            // ~2.5 ms of decoding a frame
-static struct { u32 which, at; i32 pred, index; u32 busy; } bg;
+// the decoding: a part a frame (PART samples, ~3 ms), the break picked first, then its neighbours by tempo
+enum { PART = 65536 };
+static struct { u32 which, place, at; i32 pred, index; u32 busy; } job;
 
-static void decode_some() {
-    if (!ui.memory || decoded >= nbreaks) return;
-    if (!bg.busy || ready[bg.which]) {
-        u32 i = 0;
-        while (i < nbreaks && ready[i]) ++i;
-        if (i >= nbreaks) return;
-        bg.which = i;
-        bg.at = 0;
-        bg.pred = bg.index = 0;
-        bg.busy = 1;
+static u32 free_place() {                                 // an empty place, else the one wanted longest ago and not kept
+    u32 best = 0xff, when = 0xffffffffu;
+    for (u32 c = 0; c < (u32)CACHE; ++c) {
+        u32 b = cache_brk[c];
+        if (b == 0xff) return c;
+        if (kept(b) || (job.busy && job.place == c)) continue;
+        if (cache_used[c] < when) {
+            when = cache_used[c];
+            best = c;
+        }
     }
-    Break* k = &breaks[bg.which];
-    if (offsets[bg.which] + k->len * 2u > (u32)LOAF_MEMORY_BYTES) {
-        ready[bg.which] = 2;
-        ++decoded;
-        bg.busy = 0;
-        return;
+    return best;
+}
+
+static void begin_job(u32 i) {
+    if (i >= nbreaks || ready[i] || (job.busy && job.which == i)) return;
+    if (job.busy) return;                                 // one at a time: the one asked comes next
+    u32 c = free_place();
+    if (c == 0xff) return;
+    u32 old = cache_brk[c];
+    if (old != 0xff) {                                    // the place taken back: that break no longer playable
+        ready[old] = 0;
+        place_of[old] = 0xff;
     }
-    i16* pcm = (i16*)(ui.memory + offsets[bg.which]);
-    u32 to = bg.at + PART_SAMPLES < k->len ? bg.at + PART_SAMPLES : k->len;
-    adpcm_decode_part(adpcm_of[bg.which], pcm, bg.at, to, &bg.pred, &bg.index);
-    bg.at = to;
-    if (bg.at >= k->len) {                                // whole: its roles, then it may be played
-        k->pcm = pcm;
+    cache_brk[c] = 0xff;
+    job.which = i;
+    job.place = c;
+    job.at = 0;
+    job.pred = job.index = 0;
+    job.busy = 1;
+}
+
+static void work_job() {
+    if (!job.busy || !ui.memory) return;
+    Break* k = &breaks[job.which];
+    i16* pcm = (i16*)(ui.memory + job.place * (u32)LOAF_PLACE_BYTES);
+    u32 to = job.at + PART < k->len ? job.at + PART : k->len;
+    adpcm_decode_part(adpcm_of[job.which], pcm, job.at, to, &job.pred, &job.index);
+    job.at = to;
+    if (job.at < k->len) return;
+    k->pcm = pcm;                                         // whole: its roles (once), then it may be played
+    if (!roles_heard[job.which]) {
         auto_roles(k);
-        ready[bg.which] = 1;
-        ++decoded;
-        bg.busy = 0;
+        roles_heard[job.which] = 1;
     }
+    cache_brk[job.place] = job.which;
+    cache_used[job.place] = ++cache_clock;
+    place_of[job.which] = (u8)job.place;
+    ready[job.which] = 1;
+    ++decoded;
+    job.busy = 0;
+}
+
+static void want(u32 i) {                                 // a break the page needs now: its place kept fresh
+    if (i >= nbreaks) return;
+    if (ready[i]) cache_used[place_of[i]] = ++cache_clock;
+    else begin_job(i);
 }
 
 static u32 find_break(const char* name) {
@@ -823,33 +881,34 @@ static void knobs(u32 ms) {
     if (counted(&help_presses, &ui.seen_help)) ui.help ^= 1u;
     if (!changed) return;
     if (ui.p.pattern) ui.pattern_back = ui.p.pattern;
-    if (brk) {
-        if (!ready[ui.sel]) decode_break(ui.sel);         // asked for: now
-        push(EV_BREAK, ui.sel, 0, 0);
-    }
+    if (brk) ui.ask_brk = 1;                              // to the stage once it is decoded (the frame function)
     publish();
     ui.changed_at = ms;
     ui.dirty = 1;
 }
 
-// the picture of break i: each column's peak, both ways from the middle
+// the picture of break i: each column's mean level, both ways from the middle
 static void make_wave(u32 i) {
     ui.wave_of = i;
-    for (u32 c = 0; c < sizeof column; ++c) column[c] = 0;
-    if (i >= nbreaks || ready[i] != 1u) return;
+    unsigned short* px = wave_px();
+    for (u32 c = 0; c < (u32)(WAVE_W * WAVE_H); ++c) px[c] = 0;
+    if (i >= nbreaks || ready[i] != 1u) {
+        ui.wave_of = 0xffffffffu;
+        return;
+    }
     const Break* b = &breaks[i];
     u32 per = udiv(b->len << 8, WAVE_W);                  // samples a column, Q8
     for (u32 x = 0; x < (u32)WAVE_W; ++x) {
-        u32 a = (x * per) >> 8, z = ((x + 1u) * per) >> 8, sum = 0;
+        u32 a2 = (x * per) >> 8, z = ((x + 1u) * per) >> 8, sum = 0;
         if (z > b->len) z = b->len;
-        for (u32 j = a; j < z; ++j) {
+        for (u32 j = a2; j < z; ++j) {
             i32 v = b->pcm[j];
             sum += (u32)(v < 0 ? -v : v);
         }
         // the column's mean level, three times over (the breaks are loud and limited: their peaks fill the picture)
-        u32 mean = z > a ? udiv(sum, z - a) : 0u, h = (mean * 3u * (u32)(WAVE_H / 2 - 2)) >> 15;
+        u32 mean = z > a2 ? udiv(sum, z - a2) : 0u, h = (mean * 3u * (u32)(WAVE_H / 2 - 2)) >> 15;
         if (h > (u32)(WAVE_H / 2 - 2)) h = WAVE_H / 2 - 2;
-        column[x] = (u8)h;
+        for (u32 y = (u32)(WAVE_H / 2) - h; y <= (u32)(WAVE_H / 2) + h; ++y) px[y * WAVE_W + x] = (unsigned short)LIGHT;
     }
 }
 
@@ -1001,9 +1060,8 @@ static void paint(void* c, u32 shift) {
     at = 0;
     if (!bank_ok) at = put(ui.text, 0, "NO BANK");
     else if (!ui.memory) at = put(ui.text, 0, "MEMORY...");
-    else if (decoded < nbreaks && !st_running) {
-        at = put(ui.text, 0, "LOADING ");
-        at = put_int(ui.text, at, (i32)decoded);
+    else if (!ready[ui.sel] && !st_running) {
+        at = put(ui.text, 0, "LOADING");
     } else {
         u32 why = st_why;
         at = put(ui.text, 0, why == 1u ? "TAPE " : why == 2u ? "MIDI " : why == 3u ? "RUN " : "STOP ");
@@ -1016,9 +1074,9 @@ static void paint(void* c, u32 shift) {
     text_at(c, 472 - text_w(ui.text, 2), 6, ui.text, st_running ? AMBER : GREY, 2);
     // the line under it: whether the sound has a way out, and the last key the page saw
     {
-        u32 ok_inst = op1f_stage(&op1f_card_loaf, ASK_STAGE) > 0, ok_master = op1f_stage(&op1f_card_loaf, ASK_MASTER) > 0;
+        u32 ok_master = op1f_stage(&op1f_card_loaf, ASK_MASTER) > 0;
         u32 h = run_host;
-        if (!ok_inst && !ok_master && ui.memory) at = put(ui.text, 0, "NO SOUND: STAGES OFF, SEE THE LOG");
+        if (!ok_master && ui.memory) at = put(ui.text, 0, "NO SOUND: THE CPU BUDGET OF STAGES IS FULL, SEE THE LOG");
         else if (h >= (u32)HOSTS) at = put(ui.text, 0, "SEQ: SWITCH LOAF ON");
         else {
             at = put(ui.text, 0, h ? "DRUM" : "SYNTH");
@@ -1029,7 +1087,7 @@ static void paint(void* c, u32 shift) {
             at = put(ui.text, at, "  KEY ");
             at = put_int(ui.text, at, (i32)last_key);
         }
-        u32 bad = (!ok_inst && !ok_master && ui.memory) || h >= (u32)HOSTS;
+        u32 bad = (!ok_master && ui.memory) || h >= (u32)HOSTS;
         text_at(c, 472 - text_w(ui.text, 1), 26, ui.text, bad ? RED : MID, 1);
     }
     if (!b || ready[shown] != 1u) return;
@@ -1048,8 +1106,7 @@ static void paint(void* c, u32 shift) {
             op1f_paint_box(c, x0, WAVE_Y, x1 - x0, WAVE_H, bg);
             op1f_paint_box(c, x0, WAVE_Y, 1, WAVE_H, DARK);
         }
-        for (u32 x = 0; x < (u32)WAVE_W; ++x)             // the waveform, a box a column
-            op1f_paint_box(c, WAVE_X + (i32)x, WAVE_Y + WAVE_H / 2 - column[x], 1, 2 * column[x] + 1, LIGHT);
+        if (ui.wave_of == shown) op1f_paint_block(c, WAVE_X, WAVE_Y, WAVE_W, WAVE_H, wave_px(), WAVE_W, 0);   // the waveform
         for (u32 s2 = 0; s2 < n; ++s2) {                  // the roles, on top
             u8 r = b->roles[s2];
             char t[2] = {(char)(r & 1u ? 'K' : r & 2u ? 'S' : r & 4u ? 'H' : r & 8u ? 'P' : 0), 0};
@@ -1128,24 +1185,37 @@ extern "C" void loaf_frame(const Op1fFrame* now) {
     if (!ui.memory) {
         ui.memory = (u8*)op1f_memory(&op1f_card_loaf, ASK_MEMORY);
         if (ui.memory) {
-            decode_break(ui.sel);                         // the break picked first, then the rest a frame at a time
-            push(EV_BREAK, ui.sel, 0, 0);
-            op1f_log(3, LOG_FILE, 22, "loaf: memory ready at %08x; %s decoded first", (u32)ui.memory, breaks[ui.sel].name);
-        }
-    }
-    if (ui.memory && decoded < nbreaks) {
-        decode_some();
-        if (decoded == nbreaks && !ui.said_ready) {
-            ui.said_ready = 1;
-            op1f_log(3, LOG_FILE, 23, "loaf: all %u breaks decoded, after %u frames", nbreaks, frames_seen);
+            ui.ask_brk = 1;
+            op1f_log(3, LOG_FILE, 22, "loaf: memory ready at %08x", (u32)ui.memory);
         }
     }
     knobs(now->ms);
+    if (ui.memory) {                                      // the break picked: decoded, then to the stage; its neighbours next
+        want(ui.sel);
+        want(st_break);
+        work_job();
+        if (ui.ask_brk && ready[ui.sel] == 1u) {
+            ui.ask_brk = 0;
+            queued_brk = ui.sel;
+            push(EV_BREAK, ui.sel, 0, 0);
+            if (!ui.said_ready) {
+                ui.said_ready = 1;
+                op1f_log(3, LOG_FILE, 23, "loaf: %s decoded and handed to the stage, frame %u", breaks[ui.sel].name, frames_seen);
+            }
+        }
+        if (!job.busy) {
+            u32 at = 0;
+            while (at < nbreaks && order[at] != ui.sel) ++at;
+            if (at + 1u < nbreaks && !ready[order[at + 1u]]) begin_job(order[at + 1u]);
+            else if (at > 0u && !ready[order[at - 1u]]) begin_job(order[at - 1u]);
+        }
+    }
     if (ui.dirty && now->ms - ui.changed_at >= (u32)SETTLE_MS && !now->disk) save(now->disk);
     if (now->page == &op1f_card_loaf && now->canvas != 0) paint(now->canvas, now->shift);
     if (frames_seen - said_blocks >= 3600u) {             // a line now and then: the stage's blocks and what was lost
         said_blocks = frames_seen;
-        op1f_log(3, LOG_FILE, 40, "loaf: %u blocks rendered, %u samples held at full scale, %u keys lost, clock %u, running %u",
-                 st_blocks, st_clipped, ring_lost, tick_clock, st_running);
+        op1f_log(3, LOG_FILE, 40, "loaf: %u blocks played, out %s (%u at the instrument, %u at the master), %u held at full scale, %u keys lost, %u breaks decoded, running %u",
+                 st_blocks, st_where == 1u ? "at the instrument" : st_where == 2u ? "at the master" : "nowhere yet", st_inst_calls,
+                 st_master_calls, st_clipped, ring_lost, decoded, st_running);
     }
 }

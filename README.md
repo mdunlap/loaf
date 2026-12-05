@@ -12,15 +12,15 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` (version 3) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack` (base 41 or later), loader N2 |
+| `out/loaf.pack` (version 4) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
 | `out/loaf breaks 2.pack`, `3`, `4` (version 2) | The other 71 breaks of LOAF BREAKER's library, 23–24 each | `loaf.pack` |
 
 With all four you have LOAF BREAKER's whole 98-break library, ordered by tempo. The breaks are at **44,100 Hz**,
 the OP-1 field's own rate and the WAVs' own (LOAF BREAKER's FM-1 bank is at 22,050 Hz for its flash): the whole top
 end, no resampling. They are IMA ADPCM, 4 bits a sample, so that the library fits the packs' 16 MB room (6.4 MB; as
 16-bit PCM it would be 25.6 MB); a look-ahead encoder (`tools/ima_encode.c`) makes it about 26 dB SNR against the
-16-bit breaks, where the FM-1's bank is about 20–22 dB. Once decoded on the unit the breaks take 25.6 MB of working
-memory.
+16-bit breaks, where the FM-1's bank is about 20–22 dB. On the unit a break is decoded when it is picked (and its
+neighbours by tempo, ahead), into a cache of five: 2.3 MB of working memory.
 
 All five packs need loader N2, the install page's default since 2026-11-26 (`loaf.pack` alone is now 1.8 MB, more
 than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are replaced by these of the same names.
@@ -84,13 +84,23 @@ BRK FLT, PITCH or BREAK TIME, back to the middle / 0 / NORMAL.
 Not ported (LOAF BREAKER is much more than its break): the kick synth, the drums, SEQ's drum lanes, SONG, the FX
 chain, ARP, SHRED's moves, SPLIT, the DUB throw.
 
+## The sound's way out, and the CPU it takes
+
+open-field gives all the packs' sound stages 174,000 cycles a block together, a stage at the instruments counting
+twice, in the order of the packs' file names; a stage that would go over is left aside. So LOAF takes little: it plays
+the break in one stage at the master's input (14,000 cycles declared) and puts each block into the drum's output (or
+the synth's) a block later (1.45 ms) through a stage of 1,000 that only adds it, so that the break goes where the drum
+goes, the tape included. If that one is not called, the master's stage adds the block itself. With XYZ (88,000) and
+fantastico (70,000) on the unit, LOAF's 16,000 are the last of the 174,000: a pack sorting after `loaf` with a stage
+(organ's clock, vu) is then left aside, and the log says so.
+
 ## If it doesn't play
 
 The line under the break's name says what LOAF sees: which instrument it is on (`DRUM ON`), where its sound goes out
 (`OUT INSTR` at the drum's output, `OUT MASTER` at the master's input, `OUT -` nothing played yet) and the number of
 the last button its page saw (`KEY 34`). In red: `SEQ: SWITCH LOAF ON` (no key or clock has reached it: pick it and
-switch the sequencer on) or `NO SOUND: STAGES OFF` (the base refused its sound stages; the log says why, usually other
-packs' stages taking the CPU budget). The install page's **save logs** button gets the logs: the lines that matter
+switch the sequencer on) or `NO SOUND: THE CPU BUDGET OF STAGES IS FULL` (the base left its stage aside: other packs'
+stages, before `loaf` by name, take the 174,000 cycles; the log names them). The install page's **save logs** button gets the logs: the lines that matter
 begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
@@ -111,8 +121,14 @@ On this computer:
   each of its two stages declares 30,000 cycles (90,000 of the base's 174,000 in all; the drum's counts twice), and a
   block is played in one of them only.
 - The glue test runs without the base's run(ON) (keys and clock pulses wake LOAF), and with the drum's stage not
-  called (the master's input plays every block): one block played per block, never two.
-- The install page's own room count: `base.pack` and the four packs take 7,485,260 of N2's 16,777,216 bytes.
+  called (the master's input adds every block): each block goes out once. Six breaks picked at once: each decoded as
+  needed, the last one in at the bar.
+
+On the unit (version 2, from its own log, read over USB with the install page's log commands): LOAF loaded, its page
+took the keys and knobs, the sequencer got its keys and clock, but both stages were left aside (`the stages would take
+more than 174000 cycles a block`): no block was played. Version 4 is made to fit what was left.
+- The install page's own room count: `base.pack` and the four packs take about 7.5 MB of N2's 16,777,216 bytes (on the
+  unit, with its other packs, about 3.6 MB stay free).
 
 The buttons' numbers (REC 33, PLAY 34, STOP 35, the octave keys 36 and 37, lift 10, drop 11, scissors 12, the sound
 slots 45 46 47 16 17 18 19 20) are not in open-field's documents: they are read from the XYZ pack's own key tables
