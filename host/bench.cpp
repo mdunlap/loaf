@@ -33,21 +33,21 @@ static double reference() {
 
 int main() {
     // a synthetic break: noise bursts, 2 bars at 22,050 Hz, 16 slices with roles
-    static std::vector<i16> pcm(80000);
+    static std::vector<i16> pcm(160000);
     u32 x = 1;
     for (size_t i = 0; i < pcm.size(); ++i) {
         x = x * 1664525u + 1013904223u;
-        pcm[i] = (i16)((i32)(x >> 16) - 32768) / (1 + (i32)(i % 5000) / 500);
+        pcm[i] = (i16)((i32)(x >> 16) - 32768) / (1 + (i32)(i % 10000) / 1000);
     }
     Break b;
     memset(&b, 0, sizeof b);
     b.pcm = pcm.data();
-    b.len = 80000;
-    b.rate = 22050;
+    b.len = 160000;
+    b.rate = 44100;
     b.bpm_x100 = 16500;
     b.bars = 2;
     b.nslices = 16;
-    for (u32 k = 0; k <= 16; ++k) b.slice[k] = k * 5000;
+    for (u32 k = 0; k <= 16; ++k) b.slice[k] = k * 10000;
     for (u32 k = 0; k < 16; ++k) b.roles[k] = (u8)(1u << (k % 4));
     double ref = reference();
     struct Case { const char* name; u32 pattern, chaos, rolls, pads; i32 filter; };

@@ -14,7 +14,7 @@
 #include <vector>
 #include <cmath>
 
-const unsigned char* host_banks[3];
+const unsigned char* host_banks[5];
 extern "C" const Op1fCard op1f_card_loaf = {};
 
 static std::string out_dir;
@@ -263,10 +263,13 @@ int main(int argc, char** argv) {
     }
     std::string dir = argv[1];
     out_dir = argv[2];
-    static std::vector<u8> b1 = read_file(dir + "/bank_core.bin"), b2 = read_file(dir + "/bank_2.bin"), b3 = read_file(dir + "/bank_3.bin");
-    host_banks[0] = b1.data();
-    host_banks[1] = b2.empty() ? 0 : b2.data();
-    host_banks[2] = b3.empty() ? 0 : b3.data();
+    static std::vector<u8> banks[5];
+    banks[0] = read_file(dir + "/bank_core.bin");
+    host_banks[0] = banks[0].data();
+    for (int k = 1; k < 5; ++k) {
+        banks[k] = read_file(dir + "/bank_" + std::to_string(k + 1) + ".bin");
+        host_banks[k] = banks[k].empty() ? 0 : banks[k].data();
+    }
     remove((out_dir + "/loaf.bin").c_str());
 
     advance(0.2);                                            // the frames decode the bank

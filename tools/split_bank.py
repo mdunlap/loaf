@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Cut LOAF BREAKER's whole bank (build/bank.bin, brk_bank.h's layout) into the bank built into loaf.pack and the
-banks of the two packs of more breaks, each a bank of the same layout, so that each pack fits one pack's room.
+"""Cut LOAF BREAKER's whole bank (brk_bank.h's layout) into the bank built into loaf.pack and the banks of the packs
+of more breaks (as few as fit: each pack's body at most MOST bytes, a pack's room being 0x1f0000), each a bank of the
+same layout. Writes bank_core.bin, bank_2.bin .. bank_K.bin and prints K.
 
-    python3 tools/split_bank.py build/bank.bin build/
+    python3 tools/split_bank.py build/bank44.bin build/
 """
 import struct
 import sys
@@ -16,7 +17,8 @@ CORE = ['AMEN10 135', 'AMEN20 164', 'UPDOWN 165', 'AMEN19 172', 'AMEN14 175', 'F
         'JUNGLE 175', 'NUSKOOL 140', 'CHOPPER 172', 'BREAKIN 175', 'AMEN04 170', 'AMEN13 173', 'AMEN15 174',
         'LO-FI 165', 'IDM 169', 'SATAN 200', 'PANTHER 170', 'SHUFFLE 190', 'NIGHT 175', 'TIMES 175',
         'BANGPHS 155', 'AKIRA 190']
-# (27 breaks, ~0.89 MB: with base.pack's ~1.0 MB it fits the loader N1's whole room of 2,031,616 bytes)
+# (27 breaks: ~0.89 MB at 22,050 Hz, ~1.78 MB at 44,100 Hz)
+MOST = 1_940_000                     # a pack of breaks' bank, bytes: under a pack's room with its header and lists
 SLOT = "<12sIIIIIBBH33I"
 
 
@@ -53,12 +55,23 @@ def main():
     core = [s for s in slots if name(s) in CORE]
     assert len(core) == len(CORE), sorted(set(CORE) - {name(s) for s in core})
     rest = [s for s in slots if name(s) not in CORE]
-    a, b = [], []
-    for i, s in enumerate(rest):                    # by tempo, one each way, so that both run the whole range
-        (a if i % 2 == 0 else b).append(s)
-    for file, part in (("bank_core.bin", core), ("bank_2.bin", a), ("bank_3.bin", b)):
-        n = write(out / file, part)
-        print(f"{file}: {len(part)} breaks, {n} bytes")
+    total = sum(len(d) + 168 for _, d in rest)
+    k = 1
+    while True:                                     # the fewest packs that each take their share
+        parts = [[] for _ in range(k)]
+        for i, s in enumerate(rest):                # by tempo, round the packs, so that each runs the whole range
+            parts[i % k].append(s)
+        if all(16 + sum(len(d) + 168 + 3 for _, d in p) <= MOST for p in parts):
+            break
+        k += 1
+    for old in out.glob("bank_[0-9]*.bin"):
+        old.unlink()
+    n = write(out / "bank_core.bin", core)
+    print(f"bank_core.bin: {len(core)} breaks, {n} bytes")
+    for j, part in enumerate(parts):
+        n = write(out / f"bank_{j + 2}.bin", part)
+        print(f"bank_{j + 2}.bin: {len(part)} breaks, {n} bytes")
+    print(f"packs of breaks: {k}")
 
 
 if __name__ == "__main__":

@@ -12,13 +12,18 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` (version 2) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack` |
-| `out/loaf breaks 2.pack` | 36 more breaks from LOAF BREAKER's library | `loaf.pack`, loader N2 |
-| `out/loaf breaks 3.pack` | 35 more | `loaf.pack`, loader N2 |
+| `out/loaf.pack` (version 3) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack` (base 41 or later), loader N2 |
+| `out/loaf breaks 2.pack`, `3`, `4` (version 2) | The other 71 breaks of LOAF BREAKER's library, 23–24 each | `loaf.pack` |
 
-With all three you have LOAF BREAKER's whole 98-break library, ordered by tempo on the blue knob. `loaf.pack` alone fits
-beside `base.pack` even on the older loader N1. The two extra packs need loader N2, the install page's default since
-2026-11-26; the page tells you if your unit is still on N1.
+With all four you have LOAF BREAKER's whole 98-break library, ordered by tempo. The breaks are at **44,100 Hz**,
+the OP-1 field's own rate and the WAVs' own (LOAF BREAKER's FM-1 bank is at 22,050 Hz for its flash): the whole top
+end, no resampling. They are IMA ADPCM, 4 bits a sample, so that the library fits the packs' 16 MB room (6.4 MB; as
+16-bit PCM it would be 25.6 MB); a look-ahead encoder (`tools/ima_encode.c`) makes it about 26 dB SNR against the
+16-bit breaks, where the FM-1's bank is about 20–22 dB. Once decoded on the unit the breaks take 25.6 MB of working
+memory.
+
+All five packs need loader N2, the install page's default since 2026-11-26 (`loaf.pack` alone is now 1.8 MB, more
+than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are replaced by these of the same names.
 
 ## Install
 
@@ -26,7 +31,7 @@ beside `base.pack` even on the older loader N1. The two extra packs need loader 
    and its [guide](https://github.com/LaP0573/open-field/blob/main/docs/guide.md). On a Mac that means Chrome,
    `python3` and `brew install libusb`.
 2. Start the OP-1 normally, plug it in, open the install page in Chrome and click **connect**.
-3. In the packs section click **+**, pick `out/loaf.pack` (and either or both `loaf breaks` packs), and send the change.
+3. In the packs section click **+**, pick `out/loaf.pack` and the three `loaf breaks` packs, and send the change.
    Press **T1** on the OP-1 to confirm; it restarts.
 4. If anything goes wrong at start-up, hold the **help** key while switching on: the unit starts without packs that
    once, and you can take `loaf` off again from the install page.
@@ -93,21 +98,21 @@ begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 Built with open-field's own tools and its pinned Blackfin toolchain (open-xy `f10f6bd`), against open-field `8ea4efc` (base 56) and LOAF BREAKER `2c28756`.
 
 On this computer:
-- The engine (`src/loaf_engine.cpp`) runs on the host. At the break's own tempo the loop reproduces the break at
-  30.6 dB SNR; the weak spots are the 2 ms crossfades at each slice, the same as LOAF BREAKER's. Keys, all ten pads,
+- The engine (`src/loaf_engine.cpp`) runs on the host. At the break's own tempo the loop reproduces the bank's break
+  at 33.4 dB SNR (44.1 kHz; 30.6 dB with the 22.05 kHz bank); the weak spots are the 2 ms crossfades at each slice, the
+  same as LOAF BREAKER's. Keys, all ten pads,
   BRK SEQ presets and schemes, CHAOS and break changes were traced hit by hit. The slice roles match LOAF BREAKER's
-  own (float) Slice Map on 1,539 of 1,568 slices (98.2 %).
+  own (float) Slice Map on 1,551 of 1,568 slices (98.9 %).
 - The pack's glue (`src/loaf.cpp`) runs on a 32-bit build (wasm) against stand-ins for the base: the sequencer's
   calls, the stage at the drum's output, knobs and clicks, bank decoding (all 98 breaks over about 300 frames, roughly 5 s, the chosen one
-  first), the settings file, and the page (`build/glue/*.png`).
+  first, 49,152 samples a frame), the settings file, and the page (`build/glue/*.png`).
 - The Blackfin build calls nothing but the base's helpers. No runtime division, floating point or `memcpy`.
-- The stage's cost, estimated as open-xy's tooling does it, is about 8,000–13,000 instructions per 64-frame block;
+- The stage's cost, estimated as open-xy's tooling does it, is about 9,500–14,000 instructions per 64-frame block;
   each of its two stages declares 30,000 cycles (90,000 of the base's 174,000 in all; the drum's counts twice), and a
   block is played in one of them only.
 - The glue test runs without the base's run(ON) (keys and clock pulses wake LOAF), and with the drum's stage not
   called (the master's input plays every block): one block played per block, never two.
-- The install page's own room count: `base.pack` + `loaf.pack` = 1,946,764 of N1's 2,031,616 bytes; all four packs
-  4.3 MB of N2's 16 MB.
+- The install page's own room count: `base.pack` and the four packs take 7,485,260 of N2's 16,777,216 bytes.
 
 The buttons' numbers (REC 33, PLAY 34, STOP 35, the octave keys 36 and 37, lift 10, drop 11, scissors 12, the sound
 slots 45 46 47 16 17 18 19 20) are not in open-field's documents: they are read from the XYZ pack's own key tables
@@ -125,8 +130,10 @@ the tape records.
 ```
 
 `OPEN_FIELD` points at an open-field checkout with its toolchain (`open-xy/`; see its `docs/build.md`), and
-`LOAF_BREAKER` at a LOAF BREAKER checkout, from which the bank (`tools/prep_breaks.py --all`, as its VST's bank) and the
-pattern tables (`tools/extract_tables.py`) are made.
+`LOAF_BREAKER` at a LOAF BREAKER checkout, from which the bank and the pattern tables (`tools/extract_tables.py`) are
+made: `tools/prep_breaks.py --all --rate 44100 --pcm16` levels the library as LOAF BREAKER's firmware does,
+`tools/ima_encode.c` makes it IMA ADPCM, and `tools/split_bank.py` cuts it into `loaf.pack`'s bank and as few packs of
+breaks as fit.
 
 ## Credits and licence
 

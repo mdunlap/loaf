@@ -35,17 +35,18 @@ using namespace lb;
 extern "C" const Op1fCard op1f_card_loaf OP1F_NAMED("op1f_card_loaf");
 #ifndef OP1F_HOST
 extern "C" const unsigned char loaf_bank[] OP1F_NAMED("loaf_bank");          // loaf_bank.s: LOAF BREAKER's bank
-// the packs of more breaks, when they are on the unit (`loaf breaks 2`, `loaf breaks 3`): optional names
+// the packs of more breaks, when they are on the unit (`loaf breaks 2` ...): optional names
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_2[] OP1F_NAMED("loaf_bank_2");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_3[] OP1F_NAMED("loaf_bank_3");
-#define BANK_1 (&loaf_bank[0])
-#define BANK_2 (&loaf_bank_2[0])
-#define BANK_3 (&loaf_bank_3[0])
+extern "C" const unsigned char __attribute__((weak)) loaf_bank_4[] OP1F_NAMED("loaf_bank_4");
+extern "C" const unsigned char __attribute__((weak)) loaf_bank_5[] OP1F_NAMED("loaf_bank_5");
+// the decoded breaks need more than 16 MiB in one ask: base 41 or later (an older base leaves the pack out, naming it)
+extern "C" const unsigned op1f_memory_2 OP1F_NAMED("op1f_memory_2");
+static const unsigned char* const BANKS[5] = {&loaf_bank[0], &loaf_bank_2[0], &loaf_bank_3[0], &loaf_bank_4[0], &loaf_bank_5[0]};
 #else
-extern const unsigned char* host_banks[3];                // the host tests' stand-ins (host/glue_test.cpp)
-#define BANK_1 host_banks[0]
-#define BANK_2 host_banks[1]
-#define BANK_3 host_banks[2]
+extern const unsigned char* host_banks[5];                // the host tests' stand-ins (host/glue_test.cpp)
+#define BANKS host_banks
+static const unsigned op1f_memory_2 = 1;
 #endif
 
 enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_STAGE = 2, ASK_MASTER = 3, FOLDER = 0 };
@@ -523,9 +524,9 @@ static u32 read_one(const u8* b, u32 at) {
 }
 
 static void read_bank() {
-    u32 at = read_one(BANK_1, 0);
-    if (BANK_2 != 0) at = read_one(BANK_2, at);
-    if (BANK_3 != 0) at = read_one(BANK_3, at);
+    u32 at = 0;
+    for (u32 k = 0; k < 5u; ++k)
+        if (BANKS[k] != 0) at = read_one(BANKS[k], at);
     for (u32 i = 0; i < nbreaks; ++i) order[i] = (u8)i;
     for (u32 i = 1; i < nbreaks; ++i) {                   // by tempo, then as the banks have them
         u8 v = order[i];
@@ -538,8 +539,8 @@ static void read_bank() {
     }
     bank_ok = nbreaks != 0;
     mem_need = at;
-    op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s) (the packs of more breaks: %s), %u bytes once decoded", nbreaks,
-             banks_found, banks_found > 1u ? "here" : "not here", at);
+    op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s), %u bytes once decoded, of %u asked (base 41's memory: %u)",
+             nbreaks, banks_found, at, (u32)LOAF_MEMORY_BYTES, op1f_memory_2);
 }
 
 static void decode_break(u32 i) {
@@ -559,7 +560,7 @@ static void decode_break(u32 i) {
 }
 
 // the background decoding: a part of a break a frame, so that no frame waits long
-enum { PART_SAMPLES = 24576 };
+enum { PART_SAMPLES = 49152 };                            // ~2.5 ms of decoding a frame
 static struct { u32 which, at; i32 pred, index; u32 busy; } bg;
 
 static void decode_some() {
