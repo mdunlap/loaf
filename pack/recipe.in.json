@@ -1,0 +1,62 @@
+{
+  "about": "LOAF for the OP-1 field: LOAF BREAKER (FLEXOR's break chopper for the M-VAVE FM-1, on CHOPPAH by Laurens Profittlich, MPL-2.0) as a sequencer of its own. Picked in the drum's (or synth's) sequencer list and switched on, the white keys play the break's slices, the black keys its pads, and the break plays in time from an audio stage at the instrument's output, with the tape or on its own. It keeps its settings in loaf.bin, in a folder the computer does not see. It changes no place of the firmware and needs the base.",
+  "name": "loaf",
+  "version": @VERSION@,
+  "interface": 1,
+  "build": "loaf",
+  "sources": [
+    "@ROOT@/src/loaf.cpp",
+    "@ROOT@/src/loaf_engine.cpp",
+    "@ROOT@/build/loaf_bank.s",
+    "@ROOT@/build/loaf_card.s"
+  ],
+  "works_with": [],
+  "serves": [],
+  "exports": [],
+  "pictures": [],
+  "card": {
+    "level": 6,
+    "frame": "loaf_frame",
+    "pick": null,
+    "pictures": false,
+    "input": "loaf_input",
+    "folders": [
+      {
+        "shown": false
+      }
+    ],
+    "asks": [
+      {
+        "kind": "sequencer",
+        "name": "loaf",
+        "synth_only": false,
+        "all_midi": false,
+        "shown": "loaf_shown",
+        "tick": "loaf_tick",
+        "key": "loaf_key",
+        "run": "loaf_run",
+        "octave": null,
+        "playing": "loaf_playing"
+      },
+      {
+        "kind": "memory",
+        "name": "loaf",
+        "bytes": @MEMORY@,
+        "align": 32
+      },
+      {
+        "kind": "stage",
+        "name": "loaf",
+        "point": "instrument",
+        "cycles": @CYCLES@,
+        "listens": false,
+        "memory": "loaf",
+        "process": "loaf_process"
+      }
+    ]
+  },
+  "marks": [],
+  "named": true,
+  "sum": false,
+  "path": null
+}

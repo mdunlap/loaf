@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: MPL-2.0
+// loaf.cpp on a computer, with stand-ins for the base: the sequencer's calls, the stage at the drum's output, the
+// knobs and the frame function driven on a timeline like the unit's (a block of 64 frames, ~690 a second; a frame
+// function ~60 a second), the drum's output written to a WAV and the page's pictures to files for tools/page_png.py.
+//
+//   host/glue_test BANK_DIR OUT_DIR
+#define OP1F_HOST 1
+#include "../src/loaf.cpp"
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+const unsigned char* host_banks[3];
+extern "C" const Op1fCard op1f_card_loaf = {};
+
+static std::string out_dir;
+static u32 masked;
+
+extern "C" void op1f_log(int level, const char* file, int line, const char* format, ...) {
+    (void)file;
+    va_list ap;
+    va_start(ap, format);
+    printf("  log %d:%d ", level, line);
+    vprintf(format, ap);
+    printf("\n");
+    va_end(ap);
+}
+extern "C" unsigned op1f_mask() { return masked++; }
+extern "C" void op1f_unmask(unsigned was) { masked = was; }
+static std::vector<u8> memory_block;
+extern "C" void* op1f_memory(const Op1fCard*, unsigned ask) {
+    if (ask != (u32)ASK_MEMORY) return 0;
+    if (memory_block.empty()) memory_block.assign(LOAF_MEMORY_BYTES, 0);
+    return memory_block.data();
+}
+extern "C" int op1f_stage(const Op1fCard*, unsigned) { return 1; }
+extern "C" int op1f_page_stand_in(const Op1fCard*, unsigned, void*) { return 1; }
+extern "C" int op1f_read(const Op1fCard*, unsigned, const char* name, void* buffer, unsigned room) {
+    std::string p = out_dir + "/" + name;
+    FILE* f = fopen(p.c_str(), "rb");
+    if (!f) return OP1F_NO_FILE;
+    int n = (int)fread(buffer, 1, room, f);
+    fclose(f);
+    return n;
+}
+extern "C" int op1f_write(const Op1fCard*, unsigned, const char* name, const void* data, unsigned bytes) {
+    std::string p = out_dir + "/" + name;
+    FILE* f = fopen(p.c_str(), "wb");
+    fwrite(data, 1, bytes, f);
+    fclose(f);
+    return (int)bytes;
+}
+
+// the canvas: 480 x 224 pixels of RGB565, and the texts painted on it, kept for the picture
+struct Canvas { unsigned short px[480 * 224]; std::string texts; };
+static Canvas canvas;
+extern "C" void op1f_paint_box(void* c, int x, int y, int w, int h, unsigned colour) {
+    Canvas* k = (Canvas*)c;
+    for (int j = y; j < y + h; ++j)
+        for (int i = x; i < x + w; ++i)
+            if (i >= 0 && i < 480 && j >= 0 && j < 224) k->px[j * 480 + i] = (unsigned short)colour;
+}
+static unsigned mix(unsigned a, unsigned b, unsigned w) {   // as the base mixes: each part by itself
+    unsigned ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31, br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+    w = w + (w >> 7);
+    ar = ar + ((((int)br - (int)ar) * (int)w) >> 8);
+    ag = ag + ((((int)bg - (int)ag) * (int)w) >> 8);
+    ab = ab + ((((int)bb - (int)ab) * (int)w) >> 8);
+    return ar << 11 | ag << 5 | ab;
+}
+extern "C" void op1f_paint_mask(void* c, int x, int y, int w, int h, const unsigned char* cover, int stride, unsigned colour) {
+    Canvas* k = (Canvas*)c;
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            int X = x + i, Y = y + j;
+            if (X < 0 || X >= 480 || Y < 0 || Y >= 224 || !cover[j * stride + i]) continue;
+            k->px[Y * 480 + X] = (unsigned short)mix(k->px[Y * 480 + X], colour, cover[j * stride + i]);
+        }
+}
+extern "C" int op1f_paint_text(void* c, int x, int y, const char* text, unsigned colour, int scale) {
+    Canvas* k = (Canvas*)c;
+    char line[256];
+    snprintf(line, sizeof line, "%d\t%d\t%u\t%d\t%s\n", x, y, colour, scale, text);
+    k->texts += line;
+    int n = (int)strlen(text);
+    return n ? (6 * n - 1) * scale : 0;
+}
+
+static std::vector<u8> read_file(const std::string& p) {
+    std::vector<u8> v;
+    FILE* f = fopen(p.c_str(), "rb");
+    if (!f) return v;
+    fseek(f, 0, SEEK_END);
+    v.resize(ftell(f));
+    fseek(f, 0, SEEK_SET);
+    if (fread(v.data(), 1, v.size(), f) != v.size()) v.clear();
+    fclose(f);
+    return v;
+}
+
+// the unit's timeline
+static double now_s;
+static u32 tape_playing;
+static std::vector<short> wav;
+static u32 frame_no;
+static u32 period_of(double bpm) { return (u32)(44100.0 * 60.0 / (bpm * 96.0) * 262144.0); }
+static double bpm = 170.0;
+
+static void shot(const char* name, u32 shift) {
+    canvas.texts.clear();
+    Op1fFrame f;
+    memset(&f, 0, sizeof f);
+    f.bytes = 40;
+    f.frame = ++frame_no;
+    f.ms = (u32)(now_s * 1000.0);
+    f.mode = 7;
+    f.shift = shift;
+    f.page = &op1f_card_loaf;
+    f.canvas = &canvas;
+    loaf_frame(&f);
+    std::string base = out_dir + "/" + name;
+    FILE* p = fopen((base + ".rgb565").c_str(), "wb");
+    fwrite(canvas.px, 2, 480 * 224, p);
+    fclose(p);
+    p = fopen((base + ".texts").c_str(), "wb");
+    fwrite(canvas.texts.data(), 1, canvas.texts.size(), p);
+    fclose(p);
+    printf("picture %s at %.2f s\n", name, now_s);
+}
+
+static void advance(double seconds) {                        // blocks and frames until then
+    double end = now_s + seconds;
+    static double next_frame = 0;
+    static u32 block_no;
+    while (now_s < end) {
+        static i32 l[64], r[64];
+        for (u32 host = 0; host < 2; ++host) {
+            for (int i = 0; i < 64; ++i) l[i] = r[i] = 0;
+            Op1fBlock b;
+            b.bytes = 36;
+            b.point = OP1F_AT_INSTRUMENT;
+            b.host = host;
+            b.frames = 64;
+            b.left = l;
+            b.right = r;
+            b.period = period_of(bpm);
+            b.playing = tape_playing;
+            b.block = block_no;
+            loaf_process(&b);
+            if (host == 1)
+                for (int i = 0; i < 64; ++i) {
+                    wav.push_back((short)(l[i] >> 16));
+                    wav.push_back((short)(r[i] >> 16));
+                }
+        }
+        ++block_no;
+        if (block_no % 3 == 0) {                             // the sequencer's pulses, about as often (96 a beat)
+            Op1fTick t;
+            memset(&t, 0, sizeof t);
+            t.bytes = 32;
+            t.host = 1;
+            t.clock = tape_playing ? OP1F_CLOCK_TAPE : OP1F_CLOCK_OWN;
+            loaf_tick(&t);
+        }
+        now_s += 64.0 / 44100.0;
+        if (now_s >= next_frame) {
+            next_frame += 1.0 / 60.0;
+            Op1fFrame f;
+            memset(&f, 0, sizeof f);
+            f.bytes = 40;
+            f.frame = ++frame_no;
+            f.ms = (u32)(now_s * 1000.0);
+            f.mode = 1;
+            loaf_frame(&f);
+        }
+    }
+}
+
+static void key_event(int k, int down, int oct = 0) {
+    Op1fKey e;
+    memset(&e, 0, sizeof e);
+    e.bytes = 32;
+    e.what = down ? OP1F_DOWN : OP1F_UP;
+    e.host = 1;
+    e.key = k;
+    e.note = (unsigned)(53 + k + 12 * oct);
+    e.velocity = down ? 100 : 0;
+    int took = loaf_key(&e);
+    if (!took) printf("key %d not taken!\n", k);
+}
+
+static void turn(u32 knob, int detents, u32 shift = 0) {
+    Op1fInput e;
+    memset(&e, 0, sizeof e);
+    e.bytes = 40;
+    e.what = OP1F_TURN;
+    e.key = knob;
+    e.turn = detents * 1024;
+    e.mode = 7;
+    e.shift = shift;
+    e.mine = 1;
+    e.thread = OP1F_KEY_THREAD;
+    if (!loaf_input(&e)) printf("turn not taken!\n");
+}
+
+static void click(u32 knob) {
+    Op1fInput e;
+    memset(&e, 0, sizeof e);
+    e.bytes = 40;
+    e.what = OP1F_DOWN;
+    e.key = 54 + knob;
+    e.mine = 1;
+    loaf_input(&e);
+    e.what = OP1F_UP;
+    loaf_input(&e);
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: glue_test BUILD_DIR OUT_DIR\n");
+        return 2;
+    }
+    std::string dir = argv[1];
+    out_dir = argv[2];
+    static std::vector<u8> b1 = read_file(dir + "/bank_core.bin"), b2 = read_file(dir + "/bank_2.bin"), b3 = read_file(dir + "/bank_3.bin");
+    host_banks[0] = b1.data();
+    host_banks[1] = b2.empty() ? 0 : b2.data();
+    host_banks[2] = b3.empty() ? 0 : b3.data();
+    remove((out_dir + "/loaf.bin").c_str());
+
+    advance(0.2);                                            // the frames decode the bank
+    loaf_run(1, OP1F_RUN_ON);                                // loaf picked on the drum and switched on
+    advance(2.0);
+    key_event(7, 1);                                         // stopped: a white key (C, the fifth) at once, held
+    advance(0.3);
+    key_event(7, 0);
+    advance(0.3);
+    tape_playing = 1;                                        // the tape: the loop from its first 16th
+    advance(2.0);
+    shot("page_loop", 0);
+    turn(1, 3);                                              // PATTERN: AMEN, TWO STEP, JUNGLE
+    turn(2, 20);                                             // CHAOS 40
+    advance(3.0);
+    key_event(12, 1);                                        // a white key held (F, the eighth: slice 8) for a beat
+    advance(0.15);
+    shot("page_key", 0);
+    advance(0.25);
+    key_event(12, 0);
+    advance(1.0);
+    key_event(3, 1);                                         // R16
+    key_event(22, 1);                                        // FLT
+    advance(0.3);
+    shot("page_pads", 0);
+    advance(0.4);
+    key_event(3, 0);
+    key_event(22, 0);
+    advance(1.0);
+    turn(0, 5);                                              // BREAK: five on, at the next bar
+    turn(3, -15);                                            // FILTER LP 30
+    turn(0, 2, 1);                                           // shift: PITCH +2
+    turn(2, 10, 1);                                          // shift: ROLLS 20
+    advance(3.0);
+    shot("page_shift", 1);
+    tape_playing = 0;                                        // the tape stopped: the loop stops
+    advance(1.0);
+    click(0);                                                // RUN on its own
+    advance(2.0);
+    shot("page_run", 0);
+    click(0);
+    advance(1.0);
+    loaf_run(1, OP1F_RUN_STOP);
+    advance(0.5);
+    // the WAV
+    FILE* f = fopen((out_dir + "/glue.wav").c_str(), "wb");
+    u32 data = (u32)wav.size() * 2, riff = 36 + data, sr = 44100, br = 44100 * 4, fmt = 16;
+    unsigned short pcmf = 1, ch = 2, ba = 4, bits = 16;
+    fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fmt, 4, 1, f);
+    fwrite(&pcmf, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&sr, 4, 1, f); fwrite(&br, 4, 1, f); fwrite(&ba, 2, 1, f);
+    fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
+    fwrite(wav.data(), 2, wav.size(), f);
+    fclose(f);
+    double peak = 0;
+    for (short s : wav) peak = std::max(peak, (double)abs(s) / 32768.0);
+    printf("glue.wav: %.2f s, peak %.3f; %u blocks rendered, %u keys lost, settings written %u time(s)\n", wav.size() / 2 / 44100.0,
+           peak, st_blocks, ring_lost, ui.writes);
+    return 0;
+}

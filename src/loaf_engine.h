@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MPL-2.0
+// LOAF for the OP-1 field: the break engine. A port of LOAF BREAKER's break engine (FLEXOR's firmware for the M-VAVE
+// FM-1, built on CHOPPAH by Laurens Profittlich; https://github.com/FLEXOR-R/loaf-breaker, MPL-2.0) to integer
+// arithmetic, for a Blackfin with no floating point and no division: a break cut into slices, played in time by a
+// 16th-note clock, its slices on the white keys, the performance pads on the black keys, CHAOS, and BRK SEQ's
+// patterns and schemes.
+//
+// The engine is plain C++ with no platform code: the pack (loaf.cpp) and the host tests (host/) build the same file.
+// Every call is made from one thread, the audio thread's stage: the pack queues keys and settings and hands them over
+// at the start of a block.
+#pragma once
+
+namespace lb {
+
+typedef unsigned int u32;
+typedef int i32;
+typedef short i16;
+typedef unsigned short u16;
+typedef unsigned char u8;
+typedef signed char i8;
+
+enum { SR = 44100, MAX_SLICES = 32, MAX_LOOP = 64 };
+
+// the black keys, left to right: LOAF BREAKER's first ten (CHOPPAH's), DUB left out
+enum { PAD_R8, PAD_R16, PAD_R32, PAD_REV, PAD_FRZ, PAD_HLF, PAD_VNL, PAD_GAT, PAD_RND, PAD_FLT, PADS };
+enum { ROLE_KICK, ROLE_SNARE, ROLE_HAT, ROLE_PERC };
+
+// the patterns: 0 the break as it is, then BRK SEQ's twelve presets, its fourteen newer ones, SHRED's fourteen schemes
+enum { PAT_BREAK = 0, PAT_PRE = 1, PAT_NEW = 13, PAT_SCH = 27, PATTERNS = 41 };
+
+// a break in memory: mono 16-bit PCM at its own rate, its tempo, its slices' starts (slice[nslices] = len) and each
+// slice's roles (a bit a role, ROLE_*)
+struct Break {
+    const i16* pcm;
+    u32 len, rate, bpm_x100, bars, nslices;
+    u32 slice[MAX_SLICES + 1];
+    u8 roles[MAX_SLICES];
+    char name[13];
+};
+
+// the settings, as the page sets them
+struct Params {
+    u32 pattern;     // 0 .. PATTERNS - 1
+    u32 chaos;       // 0..100: hits swapped for others of their role, reversed above 50
+    u32 rolls;       // 0..100: CHAOS's rolls, snares in three, hats in two
+    u32 seed;        // 0..255: which variation
+    i32 pitch;       // -12..12 semitones
+    u32 gate;        // 5..100: how much of each slice sounds (100: all)
+    i32 filter;      // -50..50: low-pass to the left, high-pass to the right, 0 none
+    u32 level;       // 0..100
+};
+
+// what the page shows, a copy
+struct Status {
+    i32 step;        // in the loop, -1 before the first
+    u32 nsteps;      // the loop's 16ths
+    i32 slice;       // the slice sounding, -1 none
+    u32 pos;         // the playhead, in the break's samples
+    u32 pads;        // the pads held, a bit a pad
+    u32 running;
+    i32 key;         // the white key's slice looping, -1 none
+    i32 roll;        // the slice a roll repeats, -1 none
+    u32 tape;        // the tape's speed, 0..256
+    const Break* brk;
+};
+
+struct Voice {
+    const Break* b;
+    i32 pos, lo, hi;         // Q12 samples
+    i32 dir;                 // 1 or -1
+    i32 slice;
+    i32 gate_left;           // Q12 samples to play before the fade, -1 none
+    u32 amp, amp_to, amp_step;   // Q22
+    u32 frac;                // Q24 position's low 12 bits
+    u8 active, loop, wrap, spare;
+};
+
+struct Prog {                // a BRK SEQ pattern: KICK SNARE HAT LOOP lanes, the FX row
+    u32 bits[4][2];
+    u8 len[4];               // steps a lane, 1..64
+    u8 rate[4];
+    u8 fx[64];
+    u8 fxlen, vary, gaps, pick;
+    u8 on, spare[3];
+};
+
+struct Engine {
+    const Break* b;
+    const Break* pending;
+    Params p;
+    u32 p_pattern_built;
+    Prog prog;
+    // the clock
+    u32 running;
+    u32 phase, sl_q16;       // frames into this 16th, frames a 16th (Q16)
+    i32 sl_q4;               // frames a 16th (Q4), for the timers
+    i32 step;
+    u32 steps_total, pat_org, bar, first;
+    i8 follow[MAX_LOOP];             // the slice the loop plays at each step, -1 none
+    // voices
+    Voice v[2];
+    i32 cur;
+    u32 inc_base;            // Q24 samples a frame at the tempo
+    i32 pitch_q8, pitch_cache_q8;
+    u32 pitch_ratio;         // Q14
+    // the white keys
+    u32 held;                // a bit a slice
+    i32 key_slice, key_pending;
+    i32 key_left;            // Q4 frames
+    u32 key_steps_q8;        // 16ths a repeat (one slice)
+    i32 key_lo, key_w;       // Q12
+    // the pads
+    u32 pads_now;
+    i32 roll_pad, roll_slice, roll_pos, roll_left, roll_len;
+    u32 roll_arm, roll_tap, roll_n;
+    u32 frz_set;
+    u32 tape;                // Q24, 1 << 24 running
+    u32 gate_amp;            // Q15
+    i32 gate_pos;            // Q4 frames since the step
+    // a step's ratchet and its roll
+    u32 rat_count;
+    i32 rat_left, rat_len, rat_slice, rat_rev, rat_pitch, rat_dp;
+    i32 sr_slice, sr_left, sr_len, sr_min, sr_rev, sr_pitch, sr_dp;
+    u32 sr_acc;              // Q8
+    i32 step_pitch;          // Q8 semitones, the hit's
+    u32 bc_tape, bc_tdec;    // Q24: BRK SEQ's STOP
+    u32 rng;
+    // the filter
+    i32 f_lp, f_bp;
+    u32 f_coef, f_mode;      // Q14; 0 none, 1 low-pass, 2 high-pass
+    i32 throw_idx;           // Q8 index into SVF_F_Q14 for the FLT pad's sweep, 63 << 8 open
+    u32 level_q15;
+    // counters
+    u32 renders, clipped, frames;
+};
+
+void init(Engine& e);
+void set_params(Engine& e, const Params& p);
+void set_break(Engine& e, const Break* b);   // stopped: now; running: at the next bar
+void run(Engine& e, int on);                 // on: from step 0 at the next frame
+void key(Engine& e, int slice, int down);
+void pads(Engine& e, u32 mask);
+void silence(Engine& e);                     // every voice out, the pads and keys let go
+int sounding(const Engine& e);
+// a block: `frames` mono samples mixed into left and right (Q1.31), the tempo as `period` (1/96 of a beat in frames
+// x 2^18, as the stage is handed it)
+void render(Engine& e, i32* left, i32* right, u32 frames, u32 period);
+void status(const Engine& e, Status* s);
+
+const char* pattern_name(u32 p);
+void auto_roles(Break* b);                   // the Slice Map, heard from the audio
+u32 udiv(u32 n, u32 d);                      // n / d, by shifts (no runtime is linked)
+u32 muldiv(u32 a, u32 b, u32 c);             // a * b / c without overflow, c != 0
+
+#ifdef LOAF_TRACE
+extern void (*trace)(u32 frame, i32 slice, int rev, i32 at, u32 step);
+#endif
+
+// IMA ADPCM, as LOAF BREAKER's bank holds it: n samples from src into dst
+void adpcm_decode(const u8* src, i16* dst, u32 n);
+// samples from..to-1 of the same stream, its state carried between the parts (start a stream with 0, 0)
+void adpcm_decode_part(const u8* src, i16* dst, u32 from, u32 to, i32* pred, i32* index);
+
+}  // namespace lb

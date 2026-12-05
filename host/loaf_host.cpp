@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MPL-2.0
+// The engine on a computer: reads the bank, plays a scenario, writes a WAV and checks a few things.
+//
+//   host/loaf_host BANK OUT.wav SCENARIO [BREAK] [BPM]
+//
+// Scenarios: loop, keys, pads, rolls, chaos, pattern:N, stopped, swap, all
+#include "../src/loaf_engine.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace lb;
+
+struct Slot { char name[12]; u32 bpm_x100, rate, len, off, bytes; u8 bars, nslices; u16 rsv; u32 slice[33]; };
+static_assert(sizeof(Slot) == 168, "slot");
+
+static std::vector<u8> bank;
+static std::vector<std::vector<i16>> pcm;
+static std::vector<Break> breaks;
+
+static void load_bank(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) { perror(path); exit(1); }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    bank.resize(n);
+    if (fread(bank.data(), 1, n, f) != (size_t)n) exit(1);
+    fclose(f);
+    u32 nslots = bank[6] | bank[7] << 8;
+    pcm.resize(nslots);
+    breaks.resize(nslots);
+    for (u32 i = 0; i < nslots; ++i) {
+        Slot s;
+        memcpy(&s, &bank[16 + 168 * i], 168);
+        pcm[i].resize(s.len);
+        adpcm_decode(&bank[s.off], pcm[i].data(), s.len);
+        Break& b = breaks[i];
+        memset(&b, 0, sizeof b);
+        b.pcm = pcm[i].data();
+        b.len = s.len;
+        b.rate = s.rate;
+        b.bpm_x100 = s.bpm_x100;
+        b.bars = s.bars;
+        b.nslices = s.nslices;
+        for (u32 k = 0; k <= s.nslices; ++k) b.slice[k] = s.slice[k];
+        memcpy(b.name, s.name, 12);
+        auto_roles(&b);
+    }
+}
+
+static void write_wav(const char* path, const std::vector<i16>& lr) {
+    FILE* f = fopen(path, "wb");
+    u32 data = lr.size() * 2, riff = 36 + data, sr = SR, br = SR * 4, fmt = 16;
+    u16 pcmf = 1, ch = 2, ba = 4, bits = 16;
+    fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fmt, 4, 1, f);
+    fwrite(&pcmf, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&sr, 4, 1, f); fwrite(&br, 4, 1, f); fwrite(&ba, 2, 1, f);
+    fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
+    fwrite(lr.data(), 2, lr.size(), f);
+    fclose(f);
+}
+
+static Engine eng;
+static std::vector<i16> out;
+static u32 period;
+static u32 frames_done;
+static double peak, sum2;
+static u32 nsum;
+
+static void render_frames(u32 n) {
+    i32 l[64], r[64];
+    while (n) {
+        u32 k = n > 64 ? 64 : n;
+        for (u32 i = 0; i < k; ++i) l[i] = r[i] = 0;
+        render(eng, l, r, k, period);
+        for (u32 i = 0; i < k; ++i) {
+            out.push_back((i16)(l[i] >> 16));
+            out.push_back((i16)(r[i] >> 16));
+            double x = l[i] / 2147483648.0;
+            if (fabs(x) > peak) peak = fabs(x);
+            sum2 += x * x;
+            ++nsum;
+        }
+        n -= k;
+        frames_done += k;
+    }
+}
+
+static double bpm_now;
+static u32 sixteenths(double n) { return (u32)(n * 44100.0 * 60.0 / bpm_now / 4.0 + 0.5); }
+
+static u32 trace_on;
+static void tr(u32 frame, i32 slice, int rev, i32 at, u32 step) {
+    if (!trace_on) return;
+    printf("  %7.3f 16ths  step %2d  slice %2d%s%s\n", frame / (44100.0 * 60.0 / bpm_now / 4.0), (int)step, slice, rev ? " rev" : "",
+           at >= 0 ? " (at a place)" : "");
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: loaf_host BANK OUT.wav SCENARIO [BREAK] [BPM]\n");
+        return 2;
+    }
+    load_bank(argv[1]);
+    trace = tr;
+    trace_on = getenv("TRACE") != 0;
+    std::string sc = argv[3];
+    int bi = argc > 4 ? atoi(argv[4]) : 10;
+    if (bi < 0 || bi >= (int)breaks.size()) bi = 10;
+    const Break& b = breaks[bi];
+    bpm_now = argc > 5 ? atof(argv[5]) : b.bpm_x100 / 100.0;
+    period = (u32)(44100.0 * 60.0 / (bpm_now * 96.0) * 262144.0);
+    init(eng);
+    Params p;
+    memset(&p, 0, sizeof p);
+    p.gate = 100;
+    p.level = 80;
+    p.seed = 7;
+    set_params(eng, p);
+    set_break(eng, &b);
+    printf("break %d %s: %u samples at %u Hz, %.2f BPM, %u bars, %u slices; tempo %.2f\nroles:", bi, b.name, b.len, b.rate,
+           b.bpm_x100 / 100.0, b.bars, b.nslices, bpm_now);
+    for (u32 s = 0; s < b.nslices; ++s) {
+        u8 r = b.roles[s];
+        printf(" %s%s%s%s", r & 1 ? "K" : "", r & 2 ? "S" : "", r & 4 ? "H" : "", r & 8 ? "P" : r ? "" : ".");
+    }
+    printf("\n");
+    u32 bar = sixteenths(16);
+    if (sc == "loop") {
+        run(eng, 1);
+        render_frames(bar * 4);
+    } else if (sc == "stopped") {          // free play: a key held for a beat, another tapped
+        render_frames(sixteenths(1));
+        key(eng, 4, 1);
+        render_frames(sixteenths(4));
+        key(eng, 4, 0);
+        render_frames(sixteenths(2));
+        key(eng, 9, 1);
+        render_frames(64);
+        key(eng, 9, 0);
+        render_frames(sixteenths(6));
+    } else if (sc == "keys") {             // the loop; a key held a beat at bar 2; a tap at bar 3
+        run(eng, 1);
+        render_frames(bar + sixteenths(0.3));
+        key(eng, 4, 1);
+        render_frames(sixteenths(4));
+        key(eng, 4, 0);
+        render_frames(bar - sixteenths(4.3) + sixteenths(5.5));
+        key(eng, 12, 1);
+        render_frames(200);
+        key(eng, 12, 0);
+        render_frames(bar * 2);
+    } else if (sc == "pads") {             // each pad held for half a bar in turn, the loop between
+        run(eng, 1);
+        render_frames(bar);
+        for (int pad = 0; pad < PADS; ++pad) {
+            pads(eng, 1u << pad);
+            render_frames(bar / 2);
+            pads(eng, 0);
+            render_frames(bar / 2);
+        }
+    } else if (sc == "rolls") {
+        run(eng, 1);
+        render_frames(bar);
+        for (int pad = 0; pad < 3; ++pad) {
+            pads(eng, 1u << pad);
+            render_frames(sixteenths(4));
+            pads(eng, 0);
+            render_frames(sixteenths(4));
+        }
+        pads(eng, 1u << PAD_R16);
+        render_frames(30);
+        pads(eng, 0);                      // a tap
+        render_frames(bar);
+    } else if (sc == "chaos") {
+        p.chaos = 60;
+        p.rolls = 60;
+        set_params(eng, p);
+        run(eng, 1);
+        render_frames(bar * 4);
+    } else if (sc.rfind("pattern:", 0) == 0) {
+        p.pattern = (u32)atoi(sc.c_str() + 8);
+        set_params(eng, p);
+        printf("pattern %u %s\n", p.pattern, pattern_name(p.pattern));
+        run(eng, 1);
+        render_frames(bar * 4);
+    } else if (sc == "swap") {             // a break asked mid-bar comes in at the bar line
+        run(eng, 1);
+        render_frames(bar + bar / 3);
+        set_break(eng, &breaks[(bi + 7) % breaks.size()]);
+        render_frames(bar * 2);
+    } else if (sc == "filter") {
+        run(eng, 1);
+        for (int k = -50; k <= 50; k += 10) {
+            p.filter = k;
+            set_params(eng, p);
+            render_frames(bar / 2);
+        }
+    } else if (sc == "all") {              // every pattern a bar each
+        run(eng, 1);
+        for (u32 q = 0; q < (u32)PATTERNS; ++q) {
+            p.pattern = q;
+            set_params(eng, p);
+            render_frames(bar);
+        }
+    } else {
+        fprintf(stderr, "unknown scenario %s\n", sc.c_str());
+        return 2;
+    }
+    run(eng, 0);
+    render_frames(sixteenths(4));
+    silence(eng);
+    render_frames(2000);
+    write_wav(argv[2], out);
+    printf("%s: %.2f s, peak %.3f, rms %.3f, clipped %u, renders %u\n", argv[2], frames_done / 44100.0, peak,
+           sqrt(sum2 / (nsum ? nsum : 1)), eng.clipped, eng.renders);
+    return 0;
+}

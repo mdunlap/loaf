@@ -1,0 +1,4 @@
+build/
+out/
+src/loaf_config.h
+__pycache__/
