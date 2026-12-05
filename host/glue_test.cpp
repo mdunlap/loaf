@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <cmath>
 
 const unsigned char* host_banks[3];
 extern "C" const Op1fCard op1f_card_loaf = {};
@@ -108,6 +109,7 @@ static std::vector<short> wav;
 static u32 frame_no;
 static u32 period_of(double bpm) { return (u32)(44100.0 * 60.0 / (bpm * 96.0) * 262144.0); }
 static double bpm = 170.0;
+static u32 instrument_called = 1;
 
 static void shot(const char* name, u32 shift) {
     canvas.texts.clear();
@@ -136,8 +138,10 @@ static void advance(double seconds) {                        // blocks and frame
     static double next_frame = 0;
     static u32 block_no;
     while (now_s < end) {
-        static i32 l[64], r[64];
+        static i32 l[64], r[64], ml[64], mr[64];
+        for (int i = 0; i < 64; ++i) ml[i] = mr[i] = 0;
         for (u32 host = 0; host < 2; ++host) {
+            if (!instrument_called) break;                // (a firmware that runs no instrument place while it is quiet)
             for (int i = 0; i < 64; ++i) l[i] = r[i] = 0;
             Op1fBlock b;
             b.bytes = 36;
@@ -150,11 +154,27 @@ static void advance(double seconds) {                        // blocks and frame
             b.playing = tape_playing;
             b.block = block_no;
             loaf_process(&b);
-            if (host == 1)
-                for (int i = 0; i < 64; ++i) {
-                    wav.push_back((short)(l[i] >> 16));
-                    wav.push_back((short)(r[i] >> 16));
-                }
+            for (int i = 0; i < 64; ++i) {               // the instruments go into the master's sum
+                ml[i] += l[i] >> 1;
+                mr[i] += r[i] >> 1;
+            }
+        }
+        {
+            Op1fBlock b;
+            b.bytes = 36;
+            b.point = OP1F_AT_MASTER_IN;
+            b.host = 2;
+            b.frames = 64;
+            b.left = ml;
+            b.right = mr;
+            b.period = period_of(bpm);
+            b.playing = tape_playing;
+            b.block = block_no;
+            loaf_process(&b);
+            for (int i = 0; i < 64; ++i) {
+                wav.push_back((short)(ml[i] >> 16));
+                wav.push_back((short)(mr[i] >> 16));
+            }
         }
         ++block_no;
         if (block_no % 3 == 0) {                             // the sequencer's pulses, about as often (96 a beat)
@@ -179,7 +199,7 @@ static void advance(double seconds) {                        // blocks and frame
     }
 }
 
-static void key_event(int k, int down, int oct = 0) {
+static void key_event(int k, int down, int oct = 0, int shift = 0) {
     Op1fKey e;
     memset(&e, 0, sizeof e);
     e.bytes = 32;
@@ -188,6 +208,7 @@ static void key_event(int k, int down, int oct = 0) {
     e.key = k;
     e.note = (unsigned)(53 + k + 12 * oct);
     e.velocity = down ? 100 : 0;
+    e.shift = (unsigned)shift;
     int took = loaf_key(&e);
     if (!took) printf("key %d not taken!\n", k);
 }
@@ -204,6 +225,23 @@ static void turn(u32 knob, int detents, u32 shift = 0) {
     e.mine = 1;
     e.thread = OP1F_KEY_THREAD;
     if (!loaf_input(&e)) printf("turn not taken!\n");
+}
+
+static int button(u32 key, int down, int shift = 0) {    // a key of the unit, as the page's input function has it
+    Op1fInput e;
+    memset(&e, 0, sizeof e);
+    e.bytes = 40;
+    e.what = down ? (shift ? OP1F_DOWN_SHIFT : OP1F_DOWN) : OP1F_UP;
+    e.key = key;
+    e.mode = 7;
+    e.shift = (unsigned)shift;
+    e.mine = 1;
+    return loaf_input(&e);
+}
+static void press(u32 key, int shift = 0) {
+    int a = button(key, 1, shift);
+    button(key, 0, shift);
+    printf("button %u%s: %s\n", key, shift ? " with shift" : "", a == 1 ? "taken" : a == 2 ? "watched" : "the unit's");
 }
 
 static void click(u32 knob) {
@@ -232,7 +270,7 @@ int main(int argc, char** argv) {
     remove((out_dir + "/loaf.bin").c_str());
 
     advance(0.2);                                            // the frames decode the bank
-    loaf_run(1, OP1F_RUN_ON);                                // loaf picked on the drum and switched on
+    // no run(ON): loaf chosen and on, but its screen not entered since the start (the base says run(ON) only there)
     advance(2.0);
     key_event(7, 1);                                         // stopped: a white key (C, the fifth) at once, held
     advance(0.3);
@@ -241,7 +279,7 @@ int main(int argc, char** argv) {
     tape_playing = 1;                                        // the tape: the loop from its first 16th
     advance(2.0);
     shot("page_loop", 0);
-    turn(1, 3);                                              // PATTERN: AMEN, TWO STEP, JUNGLE
+    press(SLOT_KEY[2]);                                      // slot 3: JUNGLE, at the next bar
     turn(2, 20);                                             // CHAOS 40
     advance(3.0);
     key_event(12, 1);                                        // a white key held (F, the eighth: slice 8) for a beat
@@ -257,19 +295,34 @@ int main(int argc, char** argv) {
     advance(0.4);
     key_event(3, 0);
     key_event(22, 0);
-    advance(1.0);
-    turn(0, 5);                                              // BREAK: five on, at the next bar
+    key_event(8, 1, 0, 1);                                   // SEL + REV: latched
+    key_event(8, 0, 0, 1);
+    advance(0.5);
+    shot("page_sel", 1);
+    key_event(8, 1, 0, 1);                                   // and off again
+    key_event(8, 0, 0, 1);
+    press(K_T2);                                             // SEQ: BRK SEQ's page
+    advance(0.6);
+    shot("page_brkseq", 0);
+    press(K_DROP);                                           // the next break (at the bar)
+    press(K_RIGHT);                                          // OCT+: pitch +1
+    press(K_T1);                                             // HOME
     turn(3, -15);                                            // FILTER LP 30
-    turn(0, 2, 1);                                           // shift: PITCH +2
-    turn(2, 10, 1);                                          // shift: ROLLS 20
     advance(3.0);
-    shot("page_shift", 1);
+    shot("page_home", 0);
+    press(K_HELP);
+    shot("page_help", 0);
+    press(K_HELP);
+    instrument_called = 0;                                   // the firmware stops calling the drum's place: the master plays
+    advance(1.5);
+    shot("page_master", 0);
+    instrument_called = 1;
     tape_playing = 0;                                        // the tape stopped: the loop stops
     advance(1.0);
-    click(0);                                                // RUN on its own
+    press(K_PLAY);                                           // PLAY: on its own
     advance(2.0);
     shot("page_run", 0);
-    click(0);
+    press(K_STOP);
     advance(1.0);
     loaf_run(1, OP1F_RUN_STOP);
     advance(0.5);
@@ -284,7 +337,14 @@ int main(int argc, char** argv) {
     fclose(f);
     double peak = 0;
     for (short s : wav) peak = std::max(peak, (double)abs(s) / 32768.0);
-    printf("glue.wav: %.2f s, peak %.3f; %u blocks rendered, %u keys lost, settings written %u time(s)\n", wav.size() / 2 / 44100.0,
-           peak, st_blocks, ring_lost, ui.writes);
+    printf("glue.wav: %.2f s, peak %.3f; %u blocks rendered (%u at the drum's place, %u at the master), %u keys lost, settings written %u time(s), woken %u\n",
+           wav.size() / 2 / 44100.0, peak, st_blocks, st_inst_calls, st_master_calls, ring_lost, ui.writes, woken);
+    // the sound in each second: silence where it should play is the failure this test is for
+    for (size_t i = 0; i + 88200 <= wav.size(); i += 88200) {
+        double e2 = 0;
+        for (size_t j = i; j < i + 88200; ++j) e2 += (double)wav[j] * wav[j];
+        printf("%s%.0f", i ? " " : "rms a second: ", sqrt(e2 / 88200));
+    }
+    printf("\n");
     return 0;
 }

@@ -12,7 +12,7 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack` |
+| `out/loaf.pack` (version 2) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack` |
 | `out/loaf breaks 2.pack` | 36 more breaks from LOAF BREAKER's library | `loaf.pack`, loader N2 |
 | `out/loaf breaks 3.pack` | 35 more | `loaf.pack`, loader N2 |
 
@@ -33,28 +33,60 @@ beside `base.pack` even on the older loader N1. The two extra packs need loader 
 
 ## Playing it
 
-- **Pick it.** In drum mode, choose `loaf` in the sequencer list as you would `pattern` or `endless`, and switch the
-  sequencer on. The sequencer screen becomes LOAF's page. It works on the synth too.
-- **The loop** runs while the tape plays, from its first 16th when the tape starts. It also follows a MIDI clock. To run
-  it without the tape, click the **blue** knob on LOAF's page (RUN / STOP).
-- **White keys** play slices 1–14. While the loop runs, a key comes in on the next 16th; hold it and its slice loops;
-  let go and the break carries on. Stopped, a key plays at once. The **octave** keys shift the white keys eight slices
-  per octave, so every slice of a 16-slice break is under a key.
-- **Black keys**, left to right, are LOAF BREAKER's pads: **R8 R16 R32** (rolls), **REV** (reverse), **FRZ** (freeze),
-  **HLF** (half speed), **VNL** (vinyl stop), **GAT** (gate), **RND** (random slices), **FLT** (filter throw).
-- **Knobs** on LOAF's page:
+- **Pick it.** In drum mode hold **shift** and press the **sequencer** key, choose `loaf` with the blue knob and
+  confirm with the sequencer key. The sequencer screen is then LOAF's page, and on it the OP-1's buttons are LOAF
+  BREAKER's (below). It works on the synth too.
+- **The loop** runs while the tape plays (from its first 16th when the tape starts), follows a MIDI clock, or runs on
+  its own: **PLAY** on LOAF's page.
+- **White keys** play slices 1–14; **SEL (shift) + the first two white keys** play slices 15 and 16. While the loop
+  runs a key comes in on the next 16th, held its slice loops, let go the break carries on; stopped, a key plays at once.
+- **Black keys** are CHOPPAH's pads, as on LOAF BREAKER: **R8 R16 R32** (rolls), **REV**, **FRZ**, **HLF**, **VNL**
+  (vinyl stop), **GAT**, **RND**, **FLT** (filter throw). With **SEL (shift)** held they are a second layer: **CHS**
+  (CHAOS off / on), **KBR** (kill the break, on / off), **BTM** (BREAK TIME: NORMAL / HALF), **BSQ** (BRK SEQ off /
+  on), and **REV FRZ HLF GAT RND FLT** latched (a press on, the next off).
 
-  | Knob | Turn | With shift | Click |
-  | --- | --- | --- | --- |
-  | blue | BREAK (98, by tempo; changes at the next bar) | PITCH ±12 | RUN / STOP without the tape |
-  | ochre | PATTERN: the break as it is, BRK SEQ's 26 patterns, SHRED's 14 schemes | GATE | pattern off / back |
-  | grey | CHAOS (hits swapped for others of the same role, reversed above 50) | ROLLS (snares in threes, hats in twos) | a new SEED |
-  | red | FILTER (low-pass left, high-pass right) | LEVEL | filter back to the middle |
+### LOAF BREAKER's buttons on the OP-1 field (on LOAF's page)
 
-- The page shows the break with each slice's role (K kick, S snare, H hat, P other) as LOAF BREAKER hears it. The
-  slice playing is lit, a held key's slice is blue and a roll's is red, along with the pads held and the slice under
-  each white key.
-- Settings are kept in `loaf.bin`, in a folder of the pack's that the computer doesn't see.
+| OP-1 field | LOAF BREAKER | What it does |
+| --- | --- | --- |
+| PLAY | PLAY | The loop on its own, and off. With REC held, or while the tape runs, PLAY is the tape's as ever (so REC + PLAY records, and the loop restarts with the tape) |
+| STOP | – | Stops the loop, and the tape |
+| shift | SEL | SEL + a knob: the page's second knobs; SEL + a black key: the SEL layer; SEL + 1–8: keep the pattern playing in that slot |
+| ← / → (octave keys) | OCT− / OCT+ | The break's PITCH a semitone down / up; both together: back to 0 (0 at every start, as on LOAF BREAKER) |
+| T1 | HOME | PERFORM; T1 again: CHAOS |
+| T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, the 8 slots, BREAK TIME |
+| T3 | EDIT | SOUNDS › BREAK: pitch, gate, level |
+| T4 | LFO | MIX: level, filter |
+| 1–8 | BRK SEQ's patterns | Slots: BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE, AMEN CUT to start; a pattern comes in at the next bar |
+| lift / drop | ALGORITHM | The break before / after (by tempo; at the next bar) |
+| scissors | CHS | CHAOS off / on |
+| help | SEL tapped | The shortcuts card (help again: back) |
+
+The knobs, by page (with SEL: the second line):
+
+| Page | blue | ochre | grey | red |
+| --- | --- | --- | --- | --- |
+| HOME › PERFORM | BREAK | PATTERN | CHAOS | BRK FLT |
+|  | PITCH | GATE | ROLLS | LEVEL |
+| HOME › CHAOS | CHAOS | ROLLS | SEED | PATTERN |
+| SEQ › BRK SEQ | PATTERN | BREAK TIME | CHAOS | BRK FLT |
+| EDIT › BREAK | PITCH | GATE | LEVEL | BREAK |
+| LFO › MIX | LEVEL | BRK FLT | GATE | BREAK TIME |
+
+Knob clicks: on BREAK, RUN / STOP; on PATTERN, the pattern off and back; on CHAOS or SEED, the next SEED; on
+BRK FLT, PITCH or BREAK TIME, back to the middle / 0 / NORMAL.
+
+Not ported (LOAF BREAKER is much more than its break): the kick synth, the drums, SEQ's drum lanes, SONG, the FX
+chain, ARP, SHRED's moves, SPLIT, the DUB throw.
+
+## If it doesn't play
+
+The line under the break's name says what LOAF sees: which instrument it is on (`DRUM ON`), where its sound goes out
+(`OUT INSTR` at the drum's output, `OUT MASTER` at the master's input, `OUT -` nothing played yet) and the number of
+the last button its page saw (`KEY 34`). In red: `SEQ: SWITCH LOAF ON` (no key or clock has reached it: pick it and
+switch the sequencer on) or `NO SOUND: STAGES OFF` (the base refused its sound stages; the log says why, usually other
+packs' stages taking the CPU budget). The install page's **save logs** button gets the logs: the lines that matter
+begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
 
@@ -70,9 +102,16 @@ On this computer:
   first), the settings file, and the page (`build/glue/*.png`).
 - The Blackfin build calls nothing but the base's helpers. No runtime division, floating point or `memcpy`.
 - The stage's cost, estimated as open-xy's tooling does it, is about 8,000–13,000 instructions per 64-frame block;
-  it declares 40,000 cycles.
-- The install page's own room count: `base.pack` + `loaf.pack` = 1,939,796 of N1's 2,031,616 bytes; all four packs
+  each of its two stages declares 30,000 cycles (90,000 of the base's 174,000 in all; the drum's counts twice), and a
+  block is played in one of them only.
+- The glue test runs without the base's run(ON) (keys and clock pulses wake LOAF), and with the drum's stage not
+  called (the master's input plays every block): one block played per block, never two.
+- The install page's own room count: `base.pack` + `loaf.pack` = 1,946,764 of N1's 2,031,616 bytes; all four packs
   4.3 MB of N2's 16 MB.
+
+The buttons' numbers (REC 33, PLAY 34, STOP 35, the octave keys 36 and 37, lift 10, drop 11, scissors 12, the sound
+slots 45 46 47 16 17 18 19 20) are not in open-field's documents: they are read from the XYZ pack's own key tables
+(`ha1dcre/xyz-field`, which takes the same keys on its page). The page shows each button's number as it sees it.
 
 **Not tested on an OP-1 field**: none of it has run on the unit yet. In particular the real cycle count, the page on
 the device's screen and font, the key layout, the tape and MIDI timing, and whether the drum's stage output is what

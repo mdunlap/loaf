@@ -48,6 +48,7 @@ struct Params {
     u32 gate;        // 5..100: how much of each slice sounds (100: all)
     i32 filter;      // -50..50: low-pass to the left, high-pass to the right, 0 none
     u32 level;       // 0..100
+    u32 half;        // 1: HALF TIME, the break at half the tempo (LOAF BREAKER's BREAK TIME HALF)
 };
 
 // what the page shows, a copy
@@ -89,6 +90,7 @@ struct Engine {
     const Break* pending;
     Params p;
     u32 p_pattern_built;
+    u32 pattern_pending;     // a pattern asked while the loop runs: in at the next bar line, 0xffffffff none
     Prog prog;
     // the clock
     u32 running;
@@ -130,6 +132,7 @@ struct Engine {
     u32 f_coef, f_mode;      // Q14; 0 none, 1 low-pass, 2 high-pass
     i32 throw_idx;           // Q8 index into SVF_F_Q14 for the FLT pad's sweep, 63 << 8 open
     u32 level_q15;
+    u32 kill, kill_amp;      // KILL: the break silent (Q15 fade), the clock running on
     // counters
     u32 renders, clipped, frames;
 };
@@ -140,6 +143,7 @@ void set_break(Engine& e, const Break* b);   // stopped: now; running: at the ne
 void run(Engine& e, int on);                 // on: from step 0 at the next frame
 void key(Engine& e, int slice, int down);
 void pads(Engine& e, u32 mask);
+void kill(Engine& e, int on);                // the break silent while on, the loop running on
 void silence(Engine& e);                     // every voice out, the pads and keys let go
 int sounding(const Engine& e);
 // a block: `frames` mono samples mixed into left and right (Q1.31), the tempo as `period` (1/96 of a beat in frames

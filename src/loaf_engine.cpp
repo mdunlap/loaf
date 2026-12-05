@@ -530,7 +530,7 @@ static void key_snapped(Engine& e) {
     i32 s = e.key_pending;
     e.key_pending = -1;
     key_begin(e, s);
-    e.key_left = (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> 4)) >> 4) + 16;   // Q4 frames: steps x a 16th
+    e.key_left = (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4) + 16;   // Q4 frames: steps x a 16th
     if ((e.held >> s) & 1u) e.key_slice = s;
     else key_let_go(e);                   // a tap: one hit
 }
@@ -696,6 +696,12 @@ static void on_step_in(Engine& e) {
             break_changed(e);
         }
     }
+    if (e.pattern_pending != 0xffffffffu && (((u32)(e.step + 1) & 15u) == 0u || e.step < 0)) {
+        build_prog(e.prog, e.pattern_pending);   // the pattern asked for, from its first step at this bar
+        e.p_pattern_built = e.pattern_pending;
+        e.pattern_pending = 0xffffffffu;
+        e.pat_org = e.steps_total;
+    }
     u32 n = b->bars * STEPS_BAR;
     i32 s = e.step + 1;
     while (s >= (i32)n) s -= (i32)n;
@@ -715,7 +721,7 @@ static void on_step_in(Engine& e) {
     u32 have = 0, qon = 0, qrev = 0, qcut = 0, qroll = 0, qcode = 0, ratch = 1;
     i32 qslice = -1, qpitch = 0;
     if (e.prog.on) {                      // BRK SEQ: its lanes over the break, its FX row's tokens
-        u32 pp = e.steps_total - e.pat_org, t, rat;
+        u32 pp = (e.steps_total - e.pat_org) >> (e.p.half ? 1 : 0), t, rat;
         if (pl_tok(e.prog, pp, &t, &rat)) {
             u32 k = t & 7u, c = (t >> 3) & 15u;
             have = 1;
@@ -738,7 +744,7 @@ static void on_step_in(Engine& e) {
             if (k == 7u) {                // STOP: a tape stop down to nothing by the next hit
                 u32 q = 1, u, rr;
                 while (q < 16u && (!pl_tok(e.prog, pp + q, &u, &rr) || !(u & 7u))) ++q;
-                e.bc_tdec = udiv(ONE24, q * (u32)(e.sl_q4 >> 4));
+                e.bc_tdec = udiv(ONE24, q * (u32)(e.sl_q4 >> 4) << (e.p.half ? 1 : 0));
             }
         } else {
             e.bc_tape = ONE24;
@@ -772,7 +778,7 @@ static void on_step_in(Engine& e) {
         ch_apply(e, (u32)e.step, &sl, &rev, &ratch, &dp);
         if (ratch > 1u) {                 // the step's ratchet: the rest of its hits inside the step
             e.rat_count = ratch - 1u;
-            e.rat_len = (i32)udiv((u32)e.sl_q4, ratch);
+            e.rat_len = (i32)udiv((u32)e.sl_q4 << (e.p.half ? 1 : 0), ratch);
             e.rat_left = e.rat_len;
             e.rat_slice = sl;
             e.rat_rev = rev;
@@ -786,8 +792,9 @@ static void on_step_in(Engine& e) {
     if (cut && sl >= 0) e.v[e.cur].gate_left = (i32)(((b->slice[sl + 1] - b->slice[sl]) << 12) >> 2);
     if (have && qroll && qroll < 10u && sl >= 0 && !((e.pads_now >> PAD_RND) & 1u)) {   // the step's ROLL
         static const u16 SR16_Q8[10] = {0, 1024, 768, 512, 384, 341, 256, 171, 128, 64};
-        e.sr_len = (i32)(((u32)e.sl_q4 * SR16_Q8[qroll]) >> 8);
-        e.sr_min = e.sl_q4 >> 2;
+        u32 bsl = (u32)e.sl_q4 << (e.p.half ? 1 : 0);
+        e.sr_len = (i32)((bsl * SR16_Q8[qroll]) >> 8);
+        e.sr_min = (i32)(bsl >> 2);
         e.sr_dp = qcode == 10u ? 256 : qcode == 11u ? 179 : qcode == 12u ? -384 : 0;   // rise, rush, dive
         e.sr_acc = qcode == 11u ? 205u : 256u;
         e.sr_left = e.sr_len;
@@ -820,6 +827,8 @@ void init(Engine& e) {
     e.tape = ONE24;
     e.bc_tape = ONE24;
     e.gate_amp = 32767;
+    e.kill_amp = 32767;
+    e.pattern_pending = 0xffffffffu;
     e.throw_idx = 63 << 8;
     e.pitch_cache_q8 = 0x7fffffff;
     e.rng = 0x9E3779B9u;
@@ -838,10 +847,18 @@ void set_params(Engine& e, const Params& p) {
     if (e.p.level > 100u) e.p.level = 100;
     u32 l = e.p.level * 328u;
     e.level_q15 = l > 32767u ? 32767u : l;
+    if (e.p.half > 1u) e.p.half = 1;
     if (e.p.pattern != e.p_pattern_built) {
-        build_prog(e.prog, e.p.pattern);
-        e.p_pattern_built = e.p.pattern;
-        e.pat_org = e.steps_total;        // a new pattern from its first step
+        if (e.running && e.step >= 0) {   // playing: in at the next bar line (LOAF BREAKER: a pattern plays out its bar)
+            e.pattern_pending = e.p.pattern;
+        } else {
+            build_prog(e.prog, e.p.pattern);
+            e.p_pattern_built = e.p.pattern;
+            e.pattern_pending = 0xffffffffu;
+            e.pat_org = e.steps_total;    // a new pattern from its first step
+        }
+    } else {
+        e.pattern_pending = 0xffffffffu;
     }
 }
 
@@ -881,6 +898,11 @@ void run(Engine& e, int on) {
             e.pending = 0;
             break_changed(e);
         }
+        if (e.pattern_pending != 0xffffffffu) {
+            build_prog(e.prog, e.pattern_pending);
+            e.p_pattern_built = e.pattern_pending;
+            e.pattern_pending = 0xffffffffu;
+        }
         for (u32 i = 0; i < 2u; ++i) {    // what sounds ends at its slice's end
             Voice* v = &e.v[i];
             if (!v->active || v->slice < 0) continue;
@@ -901,7 +923,7 @@ void key(Engine& e, int s, int down) {
             e.key_pending = s;            // at the next 16th
         } else {
             key_begin(e, s);              // free play: at once, and held, round its window
-            e.key_left = (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> 4)) >> 4) + 16;
+            e.key_left = (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4) + 16;
             e.key_slice = s;
         }
         return;
@@ -927,6 +949,8 @@ void key(Engine& e, int s, int down) {
 void pads(Engine& e, u32 mask) {
     if (mask != e.pads_now) pads_changed(e, mask & ((1u << PADS) - 1u));
 }
+
+void kill(Engine& e, int on) { e.kill = on ? 1u : 0u; }
 
 void silence(Engine& e) {
     for (u32 i = 0; i < 2u; ++i)
@@ -1008,6 +1032,7 @@ void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
         u32 steps = b->bars * STEPS_BAR;
         u32 per16_q8 = udiv(b->len << 8, steps);                  // the break's samples a 16th, Q8
         e.inc_base = muldiv(per16_q8 << 4, 1u << 28, e.sl_q16);   // Q12 x 2^28 / Q16 = Q24
+        if (e.p.half) e.inc_base >>= 1;   // HALF TIME: the break at half the tempo
     }
     filter_block(e);
     u32 tape_dec = udiv(ONE24, (u32)(e.sl_q4 >> 2) ? (u32)(e.sl_q4 >> 2) : 1u);   // a beat (4 16ths) down
@@ -1015,18 +1040,22 @@ void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
     i32 half_gate = e.sl_q4 >> 1;
     for (u32 i = 0; i < frames; ++i, ++e.frames) {
         if (e.running) {
+            u32 due = 0;
             if (e.first) {                // run: step 0 now
                 e.first = 0;
                 e.phase = 0;
-                on_step(e);
-                ++e.steps_total;
+                due = 1;
             } else {
                 e.phase += 65536u;
                 if (e.phase >= e.sl_q16) {
                     e.phase -= e.sl_q16;
-                    on_step(e);
-                    ++e.steps_total;
+                    due = 1;
                 }
+            }
+            if (due) {                    // HALF TIME: the break's step every other 16th of the tempo
+                if (!e.p.half || !((e.steps_total - e.pat_org) & 1u)) on_step(e);
+                else e.gate_pos = 0;
+                ++e.steps_total;
             }
             if (e.sr_slice >= 0) {        // a step's ROLL: its slice again
                 e.sr_left -= 16;
@@ -1054,7 +1083,7 @@ void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
             e.key_left -= 16;
             if (e.key_left <= 0) {
                 key_begin(e, e.key_slice);
-                e.key_left += (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> 4)) >> 4);
+                e.key_left += (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4);
             }
         }
         if (e.roll_slice >= 0) {          // the roll: the captured spot again
@@ -1103,6 +1132,14 @@ void render(Engine& e, i32* left, i32* right, u32 frames, u32 period) {
             if (e.f_bp > (1 << 20)) e.f_bp = 1 << 20;
             if (e.f_bp < -(1 << 20)) e.f_bp = -(1 << 20);
             x = e.f_mode == 1u ? e.f_lp : hp;
+        }
+        {                                 // KILL: down in ~1 ms, back in ~1 ms
+            u32 kt = e.kill ? 0u : 32767u;
+            if (e.kill_amp != kt) {
+                i32 d = (i32)kt - (i32)e.kill_amp;
+                e.kill_amp = d > -64 && d < 64 ? kt : (u32)((i32)e.kill_amp + ((d * 655) >> 15));
+            }
+            if (e.kill_amp < 32760u) x = (x * (i32)e.kill_amp) >> 15;
         }
         x = (x * (i32)e.level_q15) >> 15;
         if (x > 32767) {

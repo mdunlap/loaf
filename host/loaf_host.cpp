@@ -199,6 +199,20 @@ int main(int argc, char** argv) {
             set_params(eng, p);
             render_frames(bar / 2);
         }
+    } else if (sc == "half") {             // HALF TIME a bar, a pattern asked mid-bar, KILL a beat
+        run(eng, 1);
+        render_frames(bar);
+        p.half = 1;
+        set_params(eng, p);
+        render_frames(bar * 2);
+        p.half = 0;
+        p.pattern = 1;
+        set_params(eng, p);
+        render_frames(bar / 3);
+        kill(eng, 1);
+        render_frames(sixteenths(4));
+        kill(eng, 0);
+        render_frames(bar * 2);
     } else if (sc == "all") {              // every pattern a bar each
         run(eng, 1);
         for (u32 q = 0; q < (u32)PATTERNS; ++q) {

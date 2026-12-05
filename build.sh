@@ -8,8 +8,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OF="${OPEN_FIELD:-$HOME/open-field-work/open-field}"
 LB="${LOAF_BREAKER:-$HOME/open-field-work/loaf-breaker}"
-VERSION="${LOAF_VERSION:-1}"
-CYCLES="${LOAF_CYCLES:-40000}"
+VERSION="${LOAF_VERSION:-2}"
+BREAKS_VERSION="${LOAF_BREAKS_VERSION:-1}"   # the packs of breaks: their content, not loaf's code
+CYCLES="${LOAF_CYCLES:-30000}"
 mkdir -p "$HERE/build" "$HERE/out"
 
 if [ "${1:-}" = host ]; then
@@ -48,7 +49,7 @@ for k in 2 3; do
 {
   "about": "More of LOAF BREAKER's breaks for loaf.pack (part $k of 3): a bank and nothing else, its name loaf_bank_$k offered to loaf, which reads it when it is here. It changes no place of the firmware and needs nothing.",
   "name": "loaf breaks $k",
-  "version": $VERSION,
+  "version": $BREAKS_VERSION,
   "interface": 1,
   "build": "loaf_breaks_$k",
   "sources": ["$HERE/build/loaf_bank_$k.s"],

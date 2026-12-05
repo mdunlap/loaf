@@ -9,12 +9,19 @@
 //     go the loop takes over again; stopped, a key plays at once;
 //   the black keys are LOAF BREAKER's pads, left to right R8 R16 R32 (rolls) REV FRZ HLF VNL (tape stop) GAT RND FLT;
 //   the loop runs while the tape plays (from its first 16th when the tape starts), with a MIDI clock, or on its own
-//     after a click of the blue knob on its page;
-//   its page (the sequencer's screen): the break and its slices with their roles, the pads, the keys, and four knobs:
-//     blue BREAK, ochre PATTERN (the break as it is, BRK SEQ's presets and SHRED's schemes), grey CHAOS, red FILTER;
-//     with shift PITCH, GATE, ROLLS, LEVEL. Clicks: blue RUN / STOP, ochre the pattern off and back, grey a new SEED,
-//     red the filter back to the middle;
+//     (PLAY on its page, or a click of the blue knob);
+//   its page (the sequencer's screen): the break and its slices with their roles, the pads, the keys, the pattern
+//     slots, and four knobs: blue BREAK, ochre PATTERN (the break as it is, BRK SEQ's presets and SHRED's schemes), grey
+//     CHAOS, red FILTER; with shift PITCH, GATE, ROLLS, LEVEL. Clicks: blue RUN / STOP, ochre the pattern off and back,
+//     grey a new SEED, red the filter back to the middle;
+//   the unit's other keys on its page (as the XYZ pack takes them): 1-8 pattern slots (in at the next bar; shift + a
+//     slot keeps the pattern playing there), PLAY the loop on its own and back (REC held: the tape's, to record), STOP
+//     the loop and the tape, T1 HALF TIME, T2 KILL (held), T3 / T4 the break before / after, scissors CHAOS off / on;
 //   its settings kept in loaf.bin, in a folder the computer does not see.
+//
+// The sound: a stage at the instrument's output (the drum's, so that it goes where the drum goes), and one at the
+// master's input that plays a block only when the instrument's stage was not called since its own last call, so the
+// break is heard whether or not the firmware runs the instrument's place while the instrument itself is quiet.
 //
 // Threads. `key` (any thread, the audio thread among them), `run` and `tick` only write words and put keys into a
 // queue under op1f_mask; the stage (audio thread) owns the engine and takes the queue and the settings at the start
@@ -41,13 +48,26 @@ extern const unsigned char* host_banks[3];                // the host tests' sta
 #define BANK_3 host_banks[2]
 #endif
 
-enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_STAGE = 2, FOLDER = 0 };
+enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_STAGE = 2, ASK_MASTER = 3, FOLDER = 0 };
 enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
 enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 32, BLOCK_LEVEL_6 = 36 };
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
 enum { EV_KEY = 1, EV_BREAK = 2, EV_RUN = 3 };
-enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 1, FILE_WORDS = 16 };
+enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 2, FILE_WORDS = 24, SLOTS = 8 };
 enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
+// the unit's keys as the firmware numbers them (the base's header: 0 help, 6-9 T1-T4, 54-57 the knobs' clicks; the
+// others as the XYZ pack takes them on its page: 10 lift, 11 drop, 12 scissors, 33 REC, 34 PLAY, 35 STOP, 36 / 37 the
+// octave keys, 38 shift, the sound slots 1-8 below)
+enum { K_HELP = 0, K_T1 = 6, K_T2 = 7, K_T3 = 8, K_T4 = 9, K_LIFT = 10, K_DROP = 11, K_CUT = 12, K_REC = 33, K_PLAY = 34,
+       K_STOP = 35, K_LEFT = 36, K_RIGHT = 37 };
+// the pages, as LOAF BREAKER's domains: T1 HOME (PERFORM, then CHAOS), T2 SEQ (BRK SEQ), T3 EDIT (the break), T4 LFO (MIX)
+enum { PG_PERFORM, PG_CHAOS, PG_BRKSEQ, PG_BREAK, PG_MIX, PAGES };
+// the SEL layer of the black keys (shift held): LOAF BREAKER's CHS, KBR, BTM, BSQ and the pads' LATCHes
+enum { SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_BSQ };
+static const u8 SEL_LAYER[10] = {SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_LATCH, SL_LATCH, SL_BSQ, SL_LATCH, SL_LATCH, SL_LATCH};
+static const u8 SLOT_KEY[SLOTS] = {45, 46, 47, 16, 17, 18, 19, 20};
+static const u8 SLOT_FIRST[SLOTS] = {PAT_BREAK, PAT_PRE + 0, PAT_PRE + 2, PAT_PRE + 1, PAT_PRE + 3, PAT_PRE + 4, PAT_NEW + 5, PAT_SCH + 0};
+//                                   BREAK      AMEN         JUNGLE       TWO STEP     BREAKBEAT    HALFTIME     BREAKCORE    AMEN CUT
 
 static const char LOG_FILE[] = "op1f/loaf.cpp";
 static const char SAVED[] = "loaf.bin";
@@ -63,6 +83,12 @@ static volatile u32 run_host = 0xff;                      // the instrument it w
 static volatile u32 pad_mask;                             // the black keys held, a bit a pad
 static volatile u32 free_run;                             // the blue knob's click: run without the tape
 static volatile u32 tick_clock, ticks, jumps;             // `tick`: the clock's source, pulses seen, restarts seen
+static volatile u32 kill_latch;                           // SEL + R16 (KBR): the break silent, on and off
+static volatile u32 pad_latch;                            // SEL + a pad: latched on, a bit a pad
+static volatile u32 sel_presses[10];                      // SEL + a black key: counts the frame function reads (CHS BTM BSQ)
+static volatile u32 sel_down;                             // the black keys whose down was a SEL press, a bit a key
+static volatile u32 rec_held;                             // REC held (watched on the page): PLAY then goes to the tape
+static volatile u32 woken;                                // keys and pulses that told of the sequencer before `run` did
 
 static Params params;                                     // the frame function's; copied by the stage under op1f_mask
 static volatile u32 params_seq;
@@ -70,8 +96,9 @@ static volatile u32 params_seq;
 // the stage's view, for the page (single words)
 static volatile i32 st_step = -1, st_slice = -1, st_key = -1, st_roll = -1;
 static volatile u32 st_nsteps, st_pos, st_pads, st_running, st_tape = 256, st_break = 0xff, st_blocks, st_clipped;
-static volatile u32 st_why;
-static volatile i32 st_oct;                               // the octave of the last white key                               // why the loop runs: 1 tape, 2 MIDI, 3 its own
+static volatile u32 st_why;                               // why the loop runs: 1 tape, 2 MIDI, 3 its own
+static volatile u32 st_where;                             // where the last block was played: 1 the instrument, 2 the master
+static volatile u32 st_inst_calls, st_master_calls;       // the stages' calls, for the page's line
 
 // the bank, decoded into working memory by the frame function
 static Break breaks[BREAKS_MOST];
@@ -91,6 +118,18 @@ static void copy_params(Params* to, const Params* from) {   // word by word: no 
     to->gate = from->gate;
     to->filter = from->filter;
     to->level = from->level;
+    to->half = from->half;
+}
+
+// a key or a pulse of the clock from an instrument tells that `loaf` plays there: the base says run(ON) only as its
+// screen is entered (and the firmware may stop the player, at the tape's stop, without the screen being entered again)
+static inline void wake(u32 host) {
+    if (host >= (u32)HOSTS) return;
+    if (run_host != host) run_host = host;
+    if (!run_on[host]) {
+        run_on[host] = 1;
+        woken = woken + 1u;
+    }
 }
 
 static void push(u32 kind, u32 a, u32 b, u32 c) {
@@ -118,21 +157,30 @@ extern "C" int loaf_key(const Op1fKey* e) OP1F_NAMED("loaf_key");
 extern "C" int loaf_key(const Op1fKey* e) {
     if (e->bytes < (u32)KEY_LEVEL_5) return 0;
     if (e->key < 0 || e->key > 23) return 0;
+    wake(e->host);
     u32 down = e->what == (u32)OP1F_DOWN ? 1u : 0u;
     if (!down && e->what != (u32)OP1F_UP) return 0;
     u32 m = KEYMAP[e->key];
-    if (m & 0x80u) {                                      // a pad
-        u32 bit = 1u << (m & 15u);
+    if (m & 0x80u) {                                      // a pad; with shift (LOAF BREAKER's SEL) its SEL layer
+        u32 pad = m & 15u, bit = 1u << pad, kb = 1u << (u32)e->key;
         u32 was = op1f_mask();
-        pad_mask = down ? (pad_mask | bit) : (pad_mask & ~bit);
+        if (down && e->shift) {
+            sel_down |= kb;
+            if (SEL_LAYER[pad] == SL_LATCH) pad_latch ^= bit;
+            else if (SEL_LAYER[pad] == SL_KBR) kill_latch ^= 1u;
+            else sel_presses[pad] = sel_presses[pad] + 1u;
+        } else if (down) {
+            pad_mask |= bit;
+        } else if (sel_down & kb) {
+            sel_down &= ~kb;                              // the up of a SEL press: nothing held
+        } else {
+            pad_mask &= ~bit;
+        }
         op1f_unmask(was);
         return 1;
     }
-    // the octave as the unit has it: the note against the key's own (F3 = 53 at octave 0), eight slices an octave
-    i32 d = (i32)e->note - 53 - e->key, oct = 0;
-    while (d >= 12 && oct < 4) { d -= 12; ++oct; }
-    while (d <= -12 && oct > -4) { d += 12; --oct; }
-    push(EV_KEY, (u32)e->key, down, (u32)(oct + 8));
+    // shift (SEL) + a white key: slices 15 and on (the white keys hold 14; LOAF BREAKER's breaks have 16)
+    push(EV_KEY, (u32)e->key, down, down && e->shift ? 1u : 0u);
     return 1;
 }
 
@@ -145,6 +193,7 @@ extern "C" void loaf_run(unsigned host, unsigned how) {
         free_run = 0;
         u32 was = op1f_mask();
         pad_mask = 0;
+        sel_down = 0;
         op1f_unmask(was);
     }
     push(EV_RUN, host, how == (u32)OP1F_RUN_ON ? 1u : 0u, 0);
@@ -153,6 +202,7 @@ extern "C" void loaf_run(unsigned host, unsigned how) {
 extern "C" void loaf_tick(const Op1fTick* now) OP1F_NAMED("loaf_tick");
 extern "C" void loaf_tick(const Op1fTick* now) {
     if (now->bytes < (u32)TICK_LEVEL_5) return;
+    wake(now->host);
     tick_clock = now->clock;
     ticks = ticks + 1u;
     if (now->jumped) jumps = jumps + 1u;
@@ -177,11 +227,7 @@ static Engine eng;
 static u32 eng_ready, last_playing, seen_jumps, seen_ticks, seen_params = 0xffffffffu, tick_age = 0xffff, since_start;
 static u8 key_slice_of[24];                               // the slice each white key began, for its up
 
-extern "C" void loaf_process(const Op1fBlock* now) OP1F_NAMED("loaf_process");
-extern "C" void loaf_process(const Op1fBlock* now) {
-    if (now->bytes < (u32)BLOCK_LEVEL_6 || now->point != (u32)OP1F_AT_INSTRUMENT) return;
-    u32 host = now->host;
-    if (host >= (u32)HOSTS || host != run_host) return;
+static void play_block(const Op1fBlock* now, u32 host) {
     if (!eng_ready) {
         init(eng);
         for (u32 i = 0; i < 24u; ++i) key_slice_of[i] = 0xff;
@@ -215,13 +261,12 @@ extern "C" void loaf_process(const Op1fBlock* now) {
             const Break* b = eng.b;
             if (!b) continue;
             if (ev.b) {
-                i32 w = (i32)KEYMAP[ev.a] + ((i32)ev.c - 8) * 8, n = (i32)b->nslices;
+                i32 w = (i32)KEYMAP[ev.a] + (ev.c ? 14 : 0), n = (i32)b->nslices;
                 while (w < 0) w += n;
                 while (w >= n) w -= n;
                 if (key_slice_of[ev.a] != 0xff) key(eng, key_slice_of[ev.a], 0);
                 key_slice_of[ev.a] = (u8)w;
                 key(eng, w, 1);
-                st_oct = (i32)ev.c - 8;
             } else if (key_slice_of[ev.a] != 0xff) {
                 key(eng, key_slice_of[ev.a], 0);
                 key_slice_of[ev.a] = 0xff;
@@ -233,7 +278,8 @@ extern "C" void loaf_process(const Op1fBlock* now) {
     }
     if (!eng.b) return;
     u32 on = run_on[host];
-    pads(eng, on ? pad_mask : 0u);
+    pads(eng, on ? (pad_mask | pad_latch) : 0u);
+    kill(eng, on && kill_latch);
     // the clock: the tape, a MIDI clock (its pulses still coming), or its own after the blue knob's click
     u32 t = ticks;
     tick_age = t != seen_ticks ? 0u : (tick_age < 0xffffu ? tick_age + 1u : tick_age);
@@ -280,9 +326,40 @@ extern "C" void loaf_process(const Op1fBlock* now) {
     }
 }
 
+static volatile u32 inst_played;                          // the instrument's stage played a block since the master's last call
+
+extern "C" void loaf_process(const Op1fBlock* now) OP1F_NAMED("loaf_process");
+extern "C" void loaf_process(const Op1fBlock* now) {
+    if (now->bytes < (u32)BLOCK_LEVEL_6) return;
+    u32 host = run_host;
+    if (host >= (u32)HOSTS) return;
+    if (now->point == (u32)OP1F_AT_INSTRUMENT) {
+        if (now->host != host) return;
+        st_inst_calls = st_inst_calls + 1u;
+        play_block(now, host);
+        inst_played = 1;
+        st_where = 1;
+    } else if (now->point == (u32)OP1F_AT_MASTER_IN) {
+        st_master_calls = st_master_calls + 1u;
+        if (inst_played) {                                // played at the instrument already: nothing here
+            inst_played = 0;
+            return;
+        }
+        play_block(now, host);
+        st_where = 2;
+    }
+}
+
 // ---------------------------------------------------------------- the knobs and their clicks
 
 static volatile u32 turned[8], clicks[4];
+static volatile u32 slot_go[SLOTS], slot_keep[SLOTS];     // 1-8 pressed, and with shift: counts the frame function reads
+static volatile u32 play_presses, stop_presses, cut_presses, prev_presses, next_presses, help_presses;
+static volatile u32 page_presses[4];                      // T1-T4
+static volatile u32 oct_presses[2], oct_held, oct_zero;   // the arrows: OCT- and OCT+ (both: the pitch back to 0)
+static volatile u32 last_key = 0xffffffffu;               // the last key the page took or watched, for its line
+
+static inline u32 bump(volatile u32* w) { return *w = *w + 1u; }
 
 extern "C" int loaf_input(const Op1fInput* e) OP1F_NAMED("loaf_input");
 extern "C" int loaf_input(const Op1fInput* e) {
@@ -292,11 +369,57 @@ extern "C" int loaf_input(const Op1fInput* e) {
         turned[k] = turned[k] + (u32)(e->turn >> 10);     // 1024 a detent
         return 1;
     }
-    if ((e->what == (u32)OP1F_DOWN || e->what == (u32)OP1F_UP) && e->key >= (u32)KNOB_CLICK && e->key < (u32)KNOB_CLICK + 4u) {
-        if (e->what == (u32)OP1F_DOWN) clicks[e->key - KNOB_CLICK] = clicks[e->key - KNOB_CLICK] + 1u;
+    u32 down = e->what == (u32)OP1F_DOWN || e->what == (u32)OP1F_DOWN_SHIFT, up = e->what == (u32)OP1F_UP;
+    if (!down && !up) return 0;
+    u32 k = e->key, sel = e->what == (u32)OP1F_DOWN_SHIFT || e->shift;
+    if (down) last_key = k;
+    if (k >= (u32)KNOB_CLICK && k < (u32)KNOB_CLICK + 4u) {
+        if (down) bump(&clicks[k - KNOB_CLICK]);
         return 1;
     }
-    return 0;
+    // keys 13 to 53 may come on the audio thread: words only, here as everywhere in this function
+    for (u32 i = 0; i < (u32)SLOTS; ++i)
+        if (k == SLOT_KEY[i]) {                           // BRK SEQ's patterns: SEL keeps the one playing there
+            if (down) bump(sel ? &slot_keep[i] : &slot_go[i]);
+            return 1;
+        }
+    switch (k) {
+    case K_REC:                                           // watched: REC + PLAY records the tape
+        rec_held = down ? 1u : 0u;
+        return OP1F_SEEN;
+    case K_PLAY:                                          // PLAY: the loop; REC held or the tape running: the tape's
+        if (down && (rec_held || st_why == 1u)) return 0;
+        if (down) bump(&play_presses);
+        return 1;
+    case K_STOP:                                          // the loop stops, and the tape too
+        if (down) bump(&stop_presses);
+        return OP1F_SEEN;
+    case K_LEFT:
+    case K_RIGHT: {                                       // OCT- / OCT+: the break's pitch, both together 0
+        u32 bit = k == (u32)K_LEFT ? 1u : 2u;
+        oct_held = down ? (oct_held | bit) : (oct_held & ~bit);
+        if (down && oct_held == 3u) bump(&oct_zero);
+        else if (down) bump(&oct_presses[bit - 1u]);
+        return 1;
+    }
+    case K_T1: case K_T2: case K_T3: case K_T4:           // HOME, SEQ, EDIT, LFO
+        if (down) bump(&page_presses[k - K_T1]);
+        return 1;
+    case K_LIFT:                                          // ALGORITHM: the break before, after
+        if (down) bump(&prev_presses);
+        return 1;
+    case K_DROP:
+        if (down) bump(&next_presses);
+        return 1;
+    case K_CUT:                                           // CHS: CHAOS off and back
+        if (down) bump(&cut_presses);
+        return 1;
+    case K_HELP:                                          // the shortcuts card
+        if (down) bump(&help_presses);
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 // ---------------------------------------------------------------- the frame function's work
@@ -305,6 +428,11 @@ static struct {
     u32 started, stood, refusal_said, said_bank, said_ready, said_memory;
     u8* memory;
     u32 sel, pattern_back;                                // the break picked; the pattern before a click took it off
+    u32 slots[SLOTS], slot_now;                           // the pattern slots 1-8, the one picked last (0xff none)
+    u32 chaos_back;                                       // CHAOS before the scissors took it off
+    u32 seen_slot_go[SLOTS], seen_slot_keep[SLOTS], seen_play, seen_stop, seen_cut, seen_prev, seen_next, seen_help;
+    u32 seen_page[4], seen_oct[2], seen_oct_zero, seen_sel[10];
+    u32 page, help;                                       // the page shown; the shortcuts card on
     Params p;
     u32 seen_turn[8], seen_click[4];
     u32 changed_at, dirty, writes;
@@ -328,6 +456,7 @@ static const unsigned DARK = OP1F_COLOUR(0x37, 0x3d, 0x42);
 static const unsigned DARKER = OP1F_COLOUR(0x1c, 0x1f, 0x22);
 static const unsigned AMBER = OP1F_COLOUR(0xf0, 0xa0, 0x30);
 static const unsigned SKY = OP1F_COLOUR(0x6f, 0xa8, 0xdc);
+static const unsigned MID = OP1F_COLOUR(0x6a, 0x70, 0x76);
 
 static const char* const PAD_NAME[PADS] = {"R8", "R16", "R32", "REV", "FRZ", "HLF", "VNL", "GAT", "RND", "FLT"};
 
@@ -489,14 +618,18 @@ static void defaults() {
     ui.p.gate = 100;
     ui.p.filter = 0;
     ui.p.level = 80;
+    ui.p.half = 0;
     ui.pattern_back = PAT_PRE;                            // the ochre click brings AMEN first
+    for (u32 i = 0; i < (u32)SLOTS; ++i) ui.slots[i] = SLOT_FIRST[i];
+    ui.slot_now = 0;
+    ui.chaos_back = 40;
     u32 a = find_break("AMEN10 135");                     // LOAF BREAKER's first
     ui.sel = a < nbreaks ? a : 0u;
 }
 
 static void load() {
     int got = op1f_read(&op1f_card_loaf, FOLDER, SAVED, ui.file, sizeof ui.file);
-    if (got != (int)sizeof ui.file || ui.file[0] != (u32)FILE_MAGIC || ui.file[1] != (u32)FILE_VERSION) {
+    if (got < 64 || ui.file[0] != (u32)FILE_MAGIC || ui.file[1] < 1u || ui.file[1] > (u32)FILE_VERSION) {
         op1f_log(3, LOG_FILE, 30, "loaf: no settings read (answer %d): the start's", got);
         return;
     }
@@ -509,13 +642,20 @@ static void load() {
     ui.p.chaos = ui.file[6] <= 100u ? ui.file[6] : 0u;
     ui.p.rolls = ui.file[7] <= 100u ? ui.file[7] : 0u;
     ui.p.seed = ui.file[8] & 255u;
-    ui.p.pitch = (i32)ui.file[9] - 128;
-    if (ui.p.pitch < -12 || ui.p.pitch > 12) ui.p.pitch = 0;
+    ui.p.pitch = 0;                                       // (LOAF BREAKER: the breaks' PITCH is 0 at every start)
     ui.p.gate = ui.file[10] >= 5u && ui.file[10] <= 100u ? ui.file[10] : 100u;
     ui.p.filter = (i32)ui.file[11] - 128;
     if (ui.p.filter < -50 || ui.p.filter > 50) ui.p.filter = 0;
     ui.p.level = ui.file[12] <= 100u ? ui.file[12] : 80u;
     ui.pattern_back = ui.file[13] && ui.file[13] < (u32)PATTERNS ? ui.file[13] : (u32)PAT_PRE;
+    if (ui.file[1] >= 2u && got >= (int)sizeof ui.file) {   // version 2: HALF TIME and the slots
+        ui.p.half = ui.file[14] & 1u;
+        for (u32 i = 0; i < (u32)SLOTS; ++i) {
+            u32 v = (ui.file[15 + (i >> 2)] >> (8u * (i & 3u))) & 255u;
+            ui.slots[i] = v < (u32)PATTERNS ? v : SLOT_FIRST[i];
+        }
+        ui.slot_now = ui.file[17] < (u32)SLOTS ? ui.file[17] : 0xffu;
+    }
     op1f_log(3, LOG_FILE, 31, "loaf: settings read: %s, pattern %s, chaos %u", breaks[ui.sel].name, pattern_name(ui.p.pattern),
              ui.p.chaos);
 }
@@ -535,6 +675,9 @@ static void save(u32 disk) {
     ui.file[11] = (u32)(ui.p.filter + 128);
     ui.file[12] = ui.p.level;
     ui.file[13] = ui.pattern_back;
+    ui.file[14] = ui.p.half;
+    for (u32 i = 0; i < (u32)SLOTS; ++i) ui.file[15 + (i >> 2)] |= (ui.slots[i] & 255u) << (8u * (i & 3u));
+    ui.file[17] = ui.slot_now;
     int got = op1f_write(&op1f_card_loaf, FOLDER, SAVED, ui.file, sizeof ui.file);
     ui.dirty = 0;
     if (got == (int)sizeof ui.file) ++ui.writes;
@@ -543,49 +686,140 @@ static void save(u32 disk) {
 
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+// the knobs of each page, without and with SEL (shift): the settings by their numbers
+enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, P_GATE, P_LEVEL, P_HALF };
+static const u8 PAGE_KNOBS[PAGES][2][4] = {
+    {{P_BREAK, P_PATTERN, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},    // HOME › PERFORM
+    {{P_CHAOS, P_ROLLS, P_SEED, P_PATTERN}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},       // HOME › CHAOS
+    {{P_PATTERN, P_HALF, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},     // SEQ › BRK SEQ
+    {{P_PITCH, P_GATE, P_LEVEL, P_BREAK}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},         // EDIT › BREAK
+    {{P_LEVEL, P_FILTER, P_GATE, P_HALF}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},        // LFO › MIX
+};
+static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "SEQ BRK SEQ", "EDIT BREAK", "LFO MIX"};
+
+static u32 step_break(i32 d) {                            // the break d places on by tempo; 1 when it moved
+    u32 at = 0;
+    while (at < nbreaks && order[at] != ui.sel) ++at;
+    i32 s2 = clampi((i32)at + d, 0, (i32)nbreaks - 1);
+    if (order[s2] == ui.sel) return 0;
+    ui.sel = order[s2];
+    return 1;
+}
+
+static u32 turn_param(u32 id, i32 d) {                    // a knob's detents; 1 when the break moved
+    switch (id) {
+    case P_BREAK: return step_break(d);
+    case P_PATTERN: ui.p.pattern = (u32)clampi((i32)ui.p.pattern + d, 0, PATTERNS - 1); break;
+    case P_CHAOS: ui.p.chaos = (u32)clampi((i32)ui.p.chaos + 2 * d, 0, 100); break;
+    case P_ROLLS: ui.p.rolls = (u32)clampi((i32)ui.p.rolls + 2 * d, 0, 100); break;
+    case P_SEED: ui.p.seed = (u32)clampi((i32)ui.p.seed + d, 0, 255); break;
+    case P_FILTER: ui.p.filter = clampi(ui.p.filter + 2 * d, -50, 50); break;
+    case P_PITCH: ui.p.pitch = clampi(ui.p.pitch + d, -24, 24); break;
+    case P_GATE: ui.p.gate = (u32)clampi((i32)ui.p.gate + 5 * d, 5, 100); break;
+    case P_LEVEL: ui.p.level = (u32)clampi((i32)ui.p.level + 2 * d, 0, 100); break;
+    case P_HALF: ui.p.half = d > 0 ? 1u : 0u; break;
+    default: break;
+    }
+    return 0;
+}
+
+static u32 counted(volatile u32* now, u32* seen) {        // presses since the last look
+    u32 n = *now - *seen;
+    *seen = *now;
+    return n;
+}
+
 static void knobs(u32 ms) {
     u32 changed = 0, brk = 0;
-    for (u32 k = 0; k < 8u; ++k) {
+    for (u32 k = 0; k < 8u; ++k) {                        // the knobs: the page's (k >= 4: with SEL)
         u32 t = turned[k];
         i32 d = (i32)(t - ui.seen_turn[k]);
         ui.seen_turn[k] = t;
         if (!d) continue;
         changed = 1;
-        switch (k) {
-        case 0: {                                         // BREAK, by tempo
-            u32 at = 0;
-            while (at < nbreaks && order[at] != ui.sel) ++at;
-            i32 s = clampi((i32)at + d, 0, (i32)nbreaks - 1);
-            if (order[s] != ui.sel) {
-                ui.sel = order[s];
-                brk = 1;
-            }
-            break;
-        }
-        case 1: ui.p.pattern = (u32)clampi((i32)ui.p.pattern + d, 0, PATTERNS - 1); break;
-        case 2: ui.p.chaos = (u32)clampi((i32)ui.p.chaos + 2 * d, 0, 100); break;
-        case 3: ui.p.filter = clampi(ui.p.filter + 2 * d, -50, 50); break;
-        case 4: ui.p.pitch = clampi(ui.p.pitch + d, -12, 12); break;
-        case 5: ui.p.gate = (u32)clampi((i32)ui.p.gate + 5 * d, 5, 100); break;
-        case 6: ui.p.rolls = (u32)clampi((i32)ui.p.rolls + 2 * d, 0, 100); break;
-        case 7: ui.p.level = (u32)clampi((i32)ui.p.level + 2 * d, 0, 100); break;
-        }
+        brk |= turn_param(PAGE_KNOBS[ui.page][k >> 2][k & 3u], d);
     }
-    for (u32 k = 0; k < 4u; ++k) {
-        u32 c = clicks[k];
-        u32 n = c - ui.seen_click[k];
-        ui.seen_click[k] = c;
-        if (!n) continue;
+    for (u32 k = 0; k < 4u; ++k) {                        // their clicks
+        if (!counted(&clicks[k], &ui.seen_click[k])) continue;
         changed = 1;
-        if (k == 0) free_run = free_run ? 0u : 1u;      // RUN / STOP
-        else if (k == 1) {                               // the pattern off, and back
+        u32 id = PAGE_KNOBS[ui.page][0][k];
+        if (k == 0 && id == P_BREAK) free_run = free_run ? 0u : 1u;   // the blue click on a page of the break: RUN
+        else if (id == P_PATTERN) {                       // the pattern off, and back
             if (ui.p.pattern) {
                 ui.pattern_back = ui.p.pattern;
                 ui.p.pattern = 0;
             } else ui.p.pattern = ui.pattern_back;
-        } else if (k == 2) ui.p.seed = (ui.p.seed + 1u) & 255u;   // CHAOS's next variation
-        else ui.p.filter = 0;
+        } else if (id == P_CHAOS || id == P_SEED) ui.p.seed = (ui.p.seed + 1u) & 255u;   // CHAOS's next variation
+        else if (id == P_FILTER) ui.p.filter = 0;
+        else if (id == P_PITCH) ui.p.pitch = 0;
+        else if (id == P_HALF) ui.p.half ^= 1u;
+        else if (id == P_BREAK) free_run = free_run ? 0u : 1u;
     }
+    for (u32 i = 0; i < (u32)SLOTS; ++i) {                // 1-8: BRK SEQ's patterns, in at the next bar
+        if (counted(&slot_go[i], &ui.seen_slot_go[i])) {
+            ui.p.pattern = ui.slots[i];
+            ui.slot_now = i;
+            changed = 1;
+        }
+        if (counted(&slot_keep[i], &ui.seen_slot_keep[i])) {   // SEL + a slot: the pattern playing kept there
+            ui.slots[i] = ui.p.pattern;
+            ui.slot_now = i;
+            changed = 1;
+        }
+    }
+    if (counted(&play_presses, &ui.seen_play) & 1u) {     // PLAY: the loop on its own, and off
+        free_run = free_run ? 0u : 1u;
+        changed = 1;
+    }
+    if (counted(&stop_presses, &ui.seen_stop)) {
+        free_run = 0;
+        changed = 1;
+    }
+    if (counted(&cut_presses, &ui.seen_cut) + counted(&sel_presses[0], &ui.seen_sel[0])) {   // CHS: CHAOS off, back
+        if (ui.p.chaos) {
+            ui.chaos_back = ui.p.chaos;
+            ui.p.chaos = 0;
+        } else ui.p.chaos = ui.chaos_back ? ui.chaos_back : 40u;
+        changed = 1;
+    }
+    if (counted(&sel_presses[2], &ui.seen_sel[2]) & 1u) {   // BTM: BREAK TIME, NORMAL and HALF
+        ui.p.half ^= 1u;
+        changed = 1;
+    }
+    if (counted(&sel_presses[6], &ui.seen_sel[6]) & 1u) {   // BSQ: BRK SEQ off and back
+        if (ui.p.pattern) {
+            ui.pattern_back = ui.p.pattern;
+            ui.p.pattern = 0;
+        } else ui.p.pattern = ui.pattern_back;
+        changed = 1;
+    }
+    u32 n = counted(&prev_presses, &ui.seen_prev);         // ALGORITHM: the break before, after
+    if (n) {
+        brk |= step_break(-(i32)n);
+        changed = 1;
+    }
+    n = counted(&next_presses, &ui.seen_next);
+    if (n) {
+        brk |= step_break((i32)n);
+        changed = 1;
+    }
+    if (counted(&oct_zero, &ui.seen_oct_zero)) {          // OCT- and OCT+ together: the pitch back to 0
+        ui.p.pitch = 0;
+        changed = 1;
+    }
+    n = counted(&oct_presses[0], &ui.seen_oct[0]);
+    u32 m = counted(&oct_presses[1], &ui.seen_oct[1]);
+    if (n || m) {
+        ui.p.pitch = clampi(ui.p.pitch - (i32)n + (i32)m, -24, 24);
+        changed = 1;
+    }
+    for (u32 t = 0; t < 4u; ++t) {                        // T1-T4: HOME (again: its next tab), SEQ, EDIT, LFO
+        if (!counted(&page_presses[t], &ui.seen_page[t])) continue;
+        ui.help = 0;
+        if (t == 0) ui.page = ui.page == PG_PERFORM ? (u32)PG_CHAOS : (u32)PG_PERFORM;
+        else ui.page = t == 1 ? (u32)PG_BRKSEQ : t == 2 ? (u32)PG_BREAK : (u32)PG_MIX;
+    }
+    if (counted(&help_presses, &ui.seen_help)) ui.help ^= 1u;
     if (!changed) return;
     if (ui.p.pattern) ui.pattern_back = ui.p.pattern;
     if (brk) {
@@ -642,19 +876,131 @@ static void card(void* c, int x, const char* name, const char* value, unsigned c
     text_mid(c, x + 56, scale == 2 ? 203 : 207, value, lit ? BLACK : WHITE, scale);
 }
 
+static void param_text(u32 id, char* out) {
+    u32 at = 0;
+    out[0] = 0;
+    switch (id) {
+    case P_BREAK: put(out, 0, ui.sel < nbreaks ? breaks[ui.sel].name : "-"); break;
+    case P_PATTERN: put(out, 0, pattern_name(ui.p.pattern)); break;
+    case P_CHAOS: if (ui.p.chaos) put_int(out, 0, (i32)ui.p.chaos); else put(out, 0, "OFF"); break;
+    case P_ROLLS: if (ui.p.rolls) put_int(out, 0, (i32)ui.p.rolls); else put(out, 0, "OFF"); break;
+    case P_SEED: put_int(out, put(out, 0, "#"), (i32)ui.p.seed); break;
+    case P_FILTER:
+        if (!ui.p.filter) put(out, 0, "OFF");
+        else put_int(out, put(out, 0, ui.p.filter < 0 ? "LP " : "HP "), ui.p.filter < 0 ? -ui.p.filter : ui.p.filter);
+        break;
+    case P_PITCH: at = put(out, 0, ui.p.pitch > 0 ? "+" : ""); put_int(out, at, ui.p.pitch); break;
+    case P_GATE: if (ui.p.gate < 100u) put_int(out, 0, (i32)ui.p.gate); else put(out, 0, "OFF"); break;
+    case P_LEVEL: put_int(out, 0, (i32)ui.p.level); break;
+    case P_HALF: put(out, 0, ui.p.half ? "HALF" : "NORMAL"); break;
+    default: break;
+    }
+}
+
+static const char* param_name(u32 id) {
+    static const char* const N[] = {"", "BREAK", "PATTERN", "CHAOS", "ROLLS", "SEED", "BRK FLT", "PITCH", "GATE", "LEVEL", "BREAK TIME"};
+    return id <= (u32)P_HALF ? N[id] : "";
+}
+
+static u32 param_lit(u32 id) {
+    switch (id) {
+    case P_PATTERN: return ui.p.pattern != 0;
+    case P_CHAOS: return ui.p.chaos != 0;
+    case P_ROLLS: return ui.p.rolls != 0;
+    case P_FILTER: return ui.p.filter != 0;
+    case P_PITCH: return ui.p.pitch != 0;
+    case P_GATE: return ui.p.gate < 100u;
+    case P_HALF: return ui.p.half != 0;
+    default: return 0;
+    }
+}
+
+static const unsigned KNOB_COLOUR[4] = {BLUE, OCHRE, GREY, RED};
+static const char* const SEL_NAME[10] = {"CHS", "KBR", "BTM", "REV", "FRZ", "HLF", "BSQ", "GAT", "RND", "FLT"};
+
+// BRK SEQ's lanes as the engine has them (KICK SNARE HAT LOOP, the FX row), a column a 16th, the playing one lit
+static void paint_lanes(void* c) {
+    const Prog* g = &eng.prog;
+    u32 n = st_nsteps >= 64u || g->len[0] > 32u ? 64u : 32u, w = (u32)WAVE_W / n;
+    static const char* const LN[5] = {"K", "S", "H", "L", "FX"};
+    static const unsigned LC[5] = {RED, AMBER, SKY, GREY, OP1F_COLOUR(0x9a, 0x6a, 0xd8)};
+    if (!g->on) {
+        text_mid(c, 240, WAVE_Y + 20, "BRK SEQ OFF: THE BREAK AS IT IS", GREY, 1);
+        text_mid(c, 240, WAVE_Y + 34, "1-8 OR THE OCHRE KNOB PICK A PATTERN", GREY, 1);
+    } else {
+        for (u32 l = 0; l < 5u; ++l) {
+            i32 y = WAVE_Y + (i32)l * 14;
+            text_at(c, 0, y + 3, LN[l], LC[l], 1);
+            for (u32 st = 0; st < n; ++st) {
+                u32 on;
+                if (l < 4u) {
+                    u32 len = g->len[l] ? g->len[l] : 16u, s2 = st;
+                    while (s2 >= len) s2 -= len;
+                    on = (g->bits[l][s2 >> 5] >> (s2 & 31u)) & 1u;
+                } else {
+                    u32 fl = g->fxlen ? g->fxlen : 16u, s2 = st;
+                    while (s2 >= fl) s2 -= fl;
+                    on = g->fx[s2] != 0;
+                }
+                i32 x = WAVE_X + 6 + (i32)(st * w);
+                op1f_paint_box(c, x, y, (i32)w - 1, 12, on ? LC[l] : ((st & 3u) ? DARKER : DARK));
+            }
+        }
+        if (st_running && eng.steps_total) {              // where BRK SEQ is: its own 16th (half time: every other)
+            u32 pp = (eng.steps_total - 1u - eng.pat_org) >> (ui.p.half ? 1 : 0), x = pp;
+            while (x >= n) x -= n;
+            op1f_paint_box(c, WAVE_X + 6 + (i32)(x * w), WAVE_Y - 2, (i32)w - 1, 2, WHITE);
+        }
+    }
+    for (u32 i = 0; i < (u32)SLOTS; ++i) {                // the slots 1-8
+        i32 x = WAVE_X + (i32)i * 58;
+        u32 lit = ui.slot_now == i && ui.p.pattern == ui.slots[i];
+        op1f_paint_box(c, x, WAVE_Y + 72, 56, 16, lit ? OCHRE : DARKER);
+        char t[16];
+        u32 at = put_int(t, 0, (i32)i + 1);
+        at = put(t, at, " ");
+        const char* nm = pattern_name(ui.slots[i]);
+        for (u32 q = 0; nm[q] && q < 6u; ++q) t[at++] = nm[q];
+        t[at] = 0;
+        text_at(c, x + 3, WAVE_Y + 77, t, lit ? BLACK : LIGHT, 1);
+    }
+}
+
+static void paint_help(void* c) {
+    static const char* const L[] = {
+        "LOAF BREAKER'S BUTTONS",
+        "PLAY  PLAY / STOP THE LOOP (REC+PLAY: TAPE)",
+        "STOP  STOP     SHIFT  SEL (+KNOB, +BLACK KEY)",
+        "< >   OCT- OCT+: PITCH (BOTH: 0)",
+        "T1 HOME  T2 SEQ (BRK SEQ)  T3 EDIT  T4 LFO (MIX)",
+        "1-8   BRK SEQ PATTERNS (SEL+1-8: KEEP)",
+        "LIFT / DROP  BREAK BEFORE / AFTER",
+        "SCISSORS  CHS: CHAOS OFF / ON",
+        "SEL+BLACK  CHS KBR BTM REV FRZ HLF BSQ GAT RND FLT",
+        "SEL+WHITE 1 2  SLICES 15 16      HELP: CLOSE",
+    };
+    op1f_paint_box(c, 0, 0, 480, 224, BLACK);
+    for (u32 i = 0; i < 10u; ++i) text_at(c, 10, 8 + (i32)i * 21, L[i], i ? LIGHT : RED, i ? 1 : 2);
+}
+
 static void paint(void* c, u32 shift) {
+    if (ui.help) {
+        paint_help(c);
+        return;
+    }
     op1f_paint_box(c, 0, 0, 480, 224, BLACK);
     u32 shown = st_break < nbreaks ? st_break : ui.sel;
     const Break* b = shown < nbreaks ? &breaks[shown] : 0;
-    // the head: the name, the break, the clock
-    text_at(c, 8, 8, "LOAF", RED, 3);
+    // the head: the name, the break, the page, the clock; under it what plays where
+    text_at(c, 8, 6, "LOAF", RED, 3);
     u32 at = put(ui.text, 0, ui.sel < nbreaks ? breaks[ui.sel].name : "-");
     if (ui.sel != shown && st_running) at = put(ui.text, at, " >");     // waiting for the bar line
-    text_at(c, 92, 12, ui.text, WHITE, 2);
+    text_at(c, 86, 6, ui.text, WHITE, 2);
+    text_at(c, 86, 26, PAGE_NAME[ui.page], GREY, 1);
     at = 0;
     if (!bank_ok) at = put(ui.text, 0, "NO BANK");
     else if (!ui.memory) at = put(ui.text, 0, "MEMORY...");
-    else if (decoded < nbreaks) {
+    else if (decoded < nbreaks && !st_running) {
         at = put(ui.text, 0, "LOADING ");
         at = put_int(ui.text, at, (i32)decoded);
     } else {
@@ -666,80 +1012,93 @@ static void paint(void* c, u32 shift) {
             at = put_int(ui.text, at, (i32)st_nsteps);
         }
     }
-    text_at(c, 472 - text_w(ui.text, 2), 12, ui.text, st_running ? AMBER : GREY, 2);
-    if (!op1f_stage(&op1f_card_loaf, ASK_STAGE) && ui.memory)
-        text_at(c, 92, 30, "THE STAGE IS OFF (SEE THE LOG)", RED, 1);
+    text_at(c, 472 - text_w(ui.text, 2), 6, ui.text, st_running ? AMBER : GREY, 2);
+    // the line under it: whether the sound has a way out, and the last key the page saw
+    {
+        u32 ok_inst = op1f_stage(&op1f_card_loaf, ASK_STAGE) > 0, ok_master = op1f_stage(&op1f_card_loaf, ASK_MASTER) > 0;
+        u32 h = run_host;
+        if (!ok_inst && !ok_master && ui.memory) at = put(ui.text, 0, "NO SOUND: STAGES OFF, SEE THE LOG");
+        else if (h >= (u32)HOSTS) at = put(ui.text, 0, "SEQ: SWITCH LOAF ON");
+        else {
+            at = put(ui.text, 0, h ? "DRUM" : "SYNTH");
+            at = put(ui.text, at, run_on[h] ? " ON" : " OFF");
+            at = put(ui.text, at, st_where == 1u ? "  OUT INSTR" : st_where == 2u ? "  OUT MASTER" : "  OUT -");
+        }
+        if (last_key != 0xffffffffu) {
+            at = put(ui.text, at, "  KEY ");
+            at = put_int(ui.text, at, (i32)last_key);
+        }
+        u32 bad = (!ok_inst && !ok_master && ui.memory) || h >= (u32)HOSTS;
+        text_at(c, 472 - text_w(ui.text, 1), 26, ui.text, bad ? RED : MID, 1);
+    }
     if (!b || ready[shown] != 1u) return;
-    if (ui.wave_of != shown) make_wave(shown);
-    // the slices: the one sounding lit, a key's loop in blue, a roll's in red; the roles on top
-    u32 n = b->nslices;
-    for (u32 s = 0; s < n; ++s) {
-        i32 x0 = WAVE_X + (i32)muldiv(b->slice[s], WAVE_W, b->len), x1 = WAVE_X + (i32)muldiv(b->slice[s + 1], WAVE_W, b->len);
-        unsigned bg = (s & 1u) ? DARKER : BLACK;
-        if ((i32)s == st_roll) bg = OP1F_COLOUR(0x5a, 0x14, 0x0e);
-        else if ((i32)s == st_key) bg = OP1F_COLOUR(0x1e, 0x30, 0x46);
-        else if ((i32)s == st_slice) bg = DARK;
-        op1f_paint_box(c, x0, WAVE_Y, x1 - x0, WAVE_H, bg);
-        op1f_paint_box(c, x0, WAVE_Y, 1, WAVE_H, DARK);
+    if (ui.page == PG_BRKSEQ) {
+        paint_lanes(c);
+    } else {
+        if (ui.wave_of != shown) make_wave(shown);
+        // the slices: the one sounding lit, a key's loop in blue, a roll's in red; the roles on top
+        u32 n = b->nslices;
+        for (u32 s2 = 0; s2 < n; ++s2) {
+            i32 x0 = WAVE_X + (i32)muldiv(b->slice[s2], WAVE_W, b->len), x1 = WAVE_X + (i32)muldiv(b->slice[s2 + 1], WAVE_W, b->len);
+            unsigned bg = (s2 & 1u) ? DARKER : BLACK;
+            if ((i32)s2 == st_roll) bg = OP1F_COLOUR(0x5a, 0x14, 0x0e);
+            else if ((i32)s2 == st_key) bg = OP1F_COLOUR(0x1e, 0x30, 0x46);
+            else if ((i32)s2 == st_slice) bg = DARK;
+            op1f_paint_box(c, x0, WAVE_Y, x1 - x0, WAVE_H, bg);
+            op1f_paint_box(c, x0, WAVE_Y, 1, WAVE_H, DARK);
+        }
+        for (u32 x = 0; x < (u32)WAVE_W; ++x)             // the waveform, a box a column
+            op1f_paint_box(c, WAVE_X + (i32)x, WAVE_Y + WAVE_H / 2 - column[x], 1, 2 * column[x] + 1, LIGHT);
+        for (u32 s2 = 0; s2 < n; ++s2) {                  // the roles, on top
+            u8 r = b->roles[s2];
+            char t[2] = {(char)(r & 1u ? 'K' : r & 2u ? 'S' : r & 4u ? 'H' : r & 8u ? 'P' : 0), 0};
+            if (!t[0]) continue;
+            i32 x0 = WAVE_X + (i32)muldiv(b->slice[s2], WAVE_W, b->len);
+            op1f_paint_box(c, x0 + 1, WAVE_Y, 9, 11, BLACK);
+            text_at(c, x0 + 3, WAVE_Y + 2, t, role_colour(r), 1);
+        }
+        if (st_slice >= 0) {                              // the playhead
+            i32 x = WAVE_X + (i32)muldiv(st_pos, WAVE_W, b->len);
+            op1f_paint_box(c, x, WAVE_Y, 2, WAVE_H, WHITE);
+        }
     }
-    for (u32 x = 0; x < (u32)WAVE_W; ++x)                 // the waveform, a box a column
-        op1f_paint_box(c, WAVE_X + (i32)x, WAVE_Y + WAVE_H / 2 - column[x], 1, 2 * column[x] + 1, LIGHT);
-    for (u32 s = 0; s < n; ++s) {                         // the roles, on top
-        u8 r = b->roles[s];
-        char t[2] = {(char)(r & 1u ? 'K' : r & 2u ? 'S' : r & 4u ? 'H' : r & 8u ? 'P' : 0), 0};
-        if (!t[0]) continue;
-        i32 x0 = WAVE_X + (i32)muldiv(b->slice[s], WAVE_W, b->len);
-        op1f_paint_box(c, x0 + 1, WAVE_Y, 9, 11, BLACK);
-        text_at(c, x0 + 3, WAVE_Y + 2, t, role_colour(r), 1);
-    }
-    if (st_slice >= 0) {                                  // the playhead
-        i32 x = WAVE_X + (i32)muldiv(st_pos, WAVE_W, b->len);
-        op1f_paint_box(c, x, WAVE_Y, 2, WAVE_H, WHITE);
-    }
-    // the pads: lit while held
+    // the black keys: the pads (with SEL, their SEL layer); held filled, latched outlined
+    u32 latch = pad_latch, held = st_pads;
     for (u32 k = 0; k < (u32)PADS; ++k) {
         i32 x = 8 + (i32)k * 47;
-        u32 on = (st_pads >> k) & 1u;
-        op1f_paint_box(c, x, 134, 44, 18, on ? (k < 3u ? RED : AMBER) : DARKER);
-        text_mid(c, x + 22, 140, PAD_NAME[k], on ? BLACK : GREY, 1);
-    }
-    // the white keys: the slice each plays at the octave of the last key (the slice sounding lit)
-    for (u32 w = 0; w < 14u; ++w) {
-        i32 x = 8 + (i32)w * 33, sw = (i32)w + st_oct * 8;
-        while (sw < 0) sw += (i32)n;
-        while (sw >= (i32)n) sw -= (i32)n;
-        u32 s = (u32)sw;
-        u32 lit = (i32)s == st_slice || (i32)s == st_key;
-        op1f_paint_box(c, x, 156, 30, 24, lit ? LIGHT : DARK);
-        at = put_int(ui.text, 0, (i32)s + 1);
-        text_mid(c, x + 15, 161, ui.text, lit ? BLACK : WHITE, 2);
-    }
-    // the knobs
-    if (!shift) {
-        card(c, 4, "BREAK", ui.sel < nbreaks ? breaks[ui.sel].name : "-", BLUE, 0);
-        card(c, 124, "PATTERN", pattern_name(ui.p.pattern), OCHRE, ui.p.pattern != 0);
-        at = put_int(ui.text, 0, (i32)ui.p.chaos);
-        if (ui.p.chaos) {
-            at = put(ui.text, at, " #");
-            at = put_int(ui.text, at, (i32)ui.p.seed);
+        u32 on = (held >> k) & 1u, la = (latch >> k) & 1u;
+        unsigned col = k < 3u ? RED : AMBER;
+        if (shift) {
+            u32 sl = SEL_LAYER[k];
+            u32 lit = sl == SL_LATCH ? la : sl == SL_KBR ? kill_latch : sl == SL_BTM ? ui.p.half : sl == SL_BSQ ? ui.p.pattern != 0
+                                                                                                    : ui.p.chaos != 0;
+            op1f_paint_box(c, x, 134, 44, 18, lit ? SKY : DARK);
+            text_mid(c, x + 22, 140, SEL_NAME[k], lit ? BLACK : WHITE, 1);
+        } else {
+            op1f_paint_box(c, x, 134, 44, 18, on ? col : la ? DARK : DARKER);
+            if (la && !on) op1f_paint_box(c, x, 150, 44, 2, col);
+            text_mid(c, x + 22, 140, PAD_NAME[k], on ? BLACK : la ? col : GREY, 1);
         }
-        card(c, 244, "CHAOS", ui.p.chaos ? ui.text : "OFF", GREY, ui.p.chaos != 0);
-        at = 0;
-        if (ui.p.filter < 0) at = put(ui.text, put(ui.text, 0, "LP "), "");
-        else if (ui.p.filter > 0) at = put(ui.text, 0, "HP ");
-        else ui.text[0] = 0;
-        if (ui.p.filter) put_int(ui.text, at, ui.p.filter < 0 ? -ui.p.filter : ui.p.filter);
-        card(c, 364, "FILTER", ui.p.filter ? ui.text : "OFF", RED, ui.p.filter != 0);
-    } else {
-        at = put(ui.text, 0, ui.p.pitch > 0 ? "+" : "");
-        put_int(ui.text, at, ui.p.pitch);
-        card(c, 4, "PITCH", ui.text, BLUE, ui.p.pitch != 0);
-        at = put_int(ui.text, 0, (i32)ui.p.gate);
-        card(c, 124, "GATE", ui.p.gate < 100u ? ui.text : "OFF", OCHRE, ui.p.gate < 100u);
-        put_int(ui.text, 0, (i32)ui.p.rolls);
-        card(c, 244, "ROLLS", ui.p.rolls ? ui.text : "OFF", GREY, ui.p.rolls != 0);
-        put_int(ui.text, 0, (i32)ui.p.level);
-        card(c, 364, "LEVEL", ui.text, RED, 0);
+    }
+    if (kill_latch && !shift) text_at(c, 440, 124, "KILL", RED, 1);
+    // the white keys: the slice each plays (with SEL, the first two: slices 15 and 16)
+    u32 n = b->nslices;
+    for (u32 w = 0; w < 14u; ++w) {
+        i32 x = 8 + (i32)w * 33;
+        u32 s2 = w + (shift ? 14u : 0u);
+        while (s2 >= n) s2 -= n;
+        u32 lit = (i32)s2 == st_slice || (i32)s2 == st_key;
+        u32 dim = shift && w >= 2u;
+        op1f_paint_box(c, x, 156, 30, 24, lit ? LIGHT : dim ? DARKER : DARK);
+        put_int(ui.text, 0, (i32)s2 + 1);
+        text_mid(c, x + 15, 161, ui.text, lit ? BLACK : dim ? MID : WHITE, 2);
+    }
+    // the knobs of the page (with SEL, their second set)
+    for (u32 k = 0; k < 4u; ++k) {
+        u32 id = PAGE_KNOBS[ui.page][shift ? 1 : 0][k];
+        if (id == P_NONE) continue;
+        param_text(id, ui.text);
+        card(c, 4 + (i32)k * 120, param_name(id), ui.text, KNOB_COLOUR[k], param_lit(id));
     }
 }
 
