@@ -1,6 +1,8 @@
 # LOAF
 
-LOAF is FLEXOR's LOAF BREAKER, the break chopper for the M-VAVE FM-1, rebuilt as a sequencer for the OP-1 field. The white keys chop a break in time with the tape, the black keys are LOAF BREAKER's performance pads, and its own gabber and hardcore kicks can play underneath.
+Based on [LOAF BREAKER](https://github.com/FLEXOR-R/loaf-breaker) by FLEXOR.
+
+LOAF is LOAF BREAKER, FLEXOR's break chopper for the M-VAVE FM-1, rebuilt as a sequencer for the OP-1 field. The white keys chop a break in time with the tape, the black keys are LOAF BREAKER's performance pads, and its own gabber and hardcore kicks can play underneath.
 
 ![LOAF's page: HOME PERFORM with AMEN10 looping on the tape](manual/perform.png)
 

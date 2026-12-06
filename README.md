@@ -1,5 +1,7 @@
 # LOAF for the OP-1 field
 
+**Based on [LOAF BREAKER](https://github.com/FLEXOR-R/loaf-breaker) by FLEXOR.**
+
 [LOAF BREAKER](https://github.com/FLEXOR-R/loaf-breaker) (FLEXOR's break chopper for the M-VAVE FM-1, built on
 Laurens Profittlich's [CHOPPAH](https://github.com/profikid/fm1-break-choppah)) ported to the OP-1 field as an
 [open-field](https://lap0573.github.io/open-field/) pack. It shows up as a sequencer called `loaf`. Pick it on the
