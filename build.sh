@@ -8,8 +8,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OF="${OPEN_FIELD:-$HOME/open-field-work/open-field}"
 LB="${LOAF_BREAKER:-$HOME/open-field-work/loaf-breaker}"
-VERSION="${LOAF_VERSION:-7}"
+VERSION="${LOAF_VERSION:-8}"
 BREAKS_VERSION="${LOAF_BREAKS_VERSION:-2}"   # the packs of breaks: their content, not loaf's code
+KICKS_VERSION="${LOAF_KICKS_VERSION:-1}"     # loaf kicks.pack: its content
 CYCLES="${LOAF_CYCLES:-14000}"        # the master input stage, which plays the break
 OUT_CYCLES="${LOAF_OUT_CYCLES:-1000}" # the instrument stage, which only adds the block played (counted twice)
 CACHE="${LOAF_CACHE:-5}"             # breaks decoded at once
@@ -46,8 +47,10 @@ n = struct.unpack_from('<H', b, 6)[0]
 print((max(struct.unpack_from('<I', b, 16 + 168 * i + 20)[0] for i in range(n)) * 2 + 31) & ~31)
 PY
 )
-MEMORY=$((CACHE * PLACE + 464 * 88 * 2))
-printf '// made by build.sh\n#pragma once\n#define LOAF_MEMORY_BYTES %su\n#define LOAF_PLACE_BYTES %su\n#define LOAF_CACHE_BREAKS %s\n' "$MEMORY" "$PLACE" "$CACHE" > "$HERE/build/loaf_config.h"
+# and the kick: two places of 1.5 s (one played, one made: src/loaf.cpp kick_work)
+KICK_ROOM=66176
+MEMORY=$((CACHE * PLACE + 464 * 88 * 2 + 2 * KICK_ROOM * 2))
+printf '// made by build.sh\n#pragma once\n#define LOAF_MEMORY_BYTES %su\n#define LOAF_PLACE_BYTES %su\n#define LOAF_CACHE_BREAKS %s\n#define LOAF_KICK_ROOM %su\n' "$MEMORY" "$PLACE" "$CACHE" "$KICK_ROOM" > "$HERE/build/loaf_config.h"
 bank_s() {   # symbol, bank file, assembly file
     printf '    .section .rodata\n    .align 4\n    .global %s\n    .type %s, STT_OBJECT\n%s:\n    .incbin "%s"\n    .align 4\n' "$1" "$1" "$1" "$2" > "$3"
 }
@@ -76,6 +79,33 @@ for f in "$HERE"/build/bank_[0-9]*.bin; do
 }
 JSON
 done
+# LOAF BREAKER's eleven built-in kicks, rendered by its own DSP (tools/render_kicks.c) into loaf kicks.pack
+LD="$LB/app/dsp"
+mkdir -p "$HERE/build/kicks"
+if [ ! -f "$HERE/build/kicks/kicks_ima.bin" ] || [ "$HERE/tools/render_kicks.c" -nt "$HERE/build/kicks/kicks_ima.bin" ]; then
+    cc -std=c99 -O2 -w -I"$LD" "$HERE/tools/render_kicks.c" "$LD/brk.c" "$LD/brk_fx.c" "$LD/brk_synth.c" "$LD/adpcm.c" \
+        "$LD/kick.c" "$LD/perc.c" "$LD/ovl.c" "$LD/brk_math.c" -lm -o "$HERE/build/render_kicks"
+    "$HERE/build/render_kicks" "$HERE/build/kicks"
+fi
+bank_s loaf_kicks "$HERE/build/kicks/kicks_ima.bin" "$HERE/build/loaf_kicks.s"
+cat > "$HERE/build/recipe_kicks.json" <<JSON
+{
+  "about": "LOAF BREAKER's eleven built-in kicks for loaf.pack (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), rendered by LOAF BREAKER's own kick synth at 44,100 Hz: a bank and nothing else, its name loaf_kicks offered to loaf, which reads it when it is here. It changes no place of the firmware and needs nothing.",
+  "name": "loaf kicks",
+  "version": $KICKS_VERSION,
+  "interface": 1,
+  "build": "loaf_kicks",
+  "sources": ["$HERE/build/loaf_kicks.s"],
+  "works_with": [],
+  "serves": [],
+  "exports": ["loaf_kicks"],
+  "pictures": [],
+  "marks": [],
+  "named": true,
+  "sum": false,
+  "path": null
+}
+JSON
 sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@CYCLES@|$CYCLES|" -e "s|@OUT_CYCLES@|$OUT_CYCLES|" \
     "$HERE/pack/recipe.in.json" > "$HERE/build/recipe.json"
 cd "$OF"
@@ -88,5 +118,6 @@ python3 -I tools/pack_build.py build3 --build-dir "$HERE/build/obj" --recipe "$H
 for k in $EXTRA; do
     python3 -I tools/pack_build.py build3 --build-dir "$HERE/build/obj$k" --recipe "$HERE/build/recipe_$k.json" --profile profiles/op1f-1.7.3.json --out "$HERE/out/loaf breaks $k.pack"
 done
+python3 -I tools/pack_build.py build3 --build-dir "$HERE/build/objk" --recipe "$HERE/build/recipe_kicks.json" --profile profiles/op1f-1.7.3.json --out "$HERE/out/loaf kicks.pack"
 python3 -I tools/pack_build.py check --pack "$HERE/out/loaf.pack" | head -70
 ls -la "$HERE/out"

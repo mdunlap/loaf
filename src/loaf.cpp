@@ -44,10 +44,25 @@ extern "C" const unsigned char __attribute__((weak)) loaf_bank_3[] OP1F_NAMED("l
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_4[] OP1F_NAMED("loaf_bank_4");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_5[] OP1F_NAMED("loaf_bank_5");
 static const unsigned char* const BANKS[5] = {&loaf_bank[0], &loaf_bank_2[0], &loaf_bank_3[0], &loaf_bank_4[0], &loaf_bank_5[0]};
+// LOAF BREAKER's eleven built-in kicks (tools/render_kicks.c), IMA ADPCM, in loaf kicks.pack when it is here: "KCK1",
+// the count, a slot each (name[12], samples, offset), the codes
+extern "C" const unsigned char __attribute__((weak)) loaf_kicks[] OP1F_NAMED("loaf_kicks");
+#define KICKS (&loaf_kicks[0])
 #else
 extern const unsigned char* host_banks[5];                // the host tests' stand-ins (host/glue_test.cpp)
+extern const unsigned char* host_kicks;
 #define BANKS host_banks
+#define KICKS host_kicks
 #endif
+static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+static u32 rd32b(const u8* q) { return q[0] | q[1] << 8 | q[2] << 16 | (u32)q[3] << 24; }
+static u32 kick_count() {
+    const u8* k = KICKS;
+    if (!k || rd32b(k) != 0x314B434Bu) return 0;
+    u32 n = rd32b(k + 4);
+    return n <= 16u ? n : 0u;
+}
+static const char* kick_name(u32 i) { return (const char*)(KICKS + 8u + 20u * i); }   // (12 bytes, 0-padded)
 
 enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_MASTER = 2, ASK_INST = 3, FOLDER = 0 };
 enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
@@ -56,7 +71,7 @@ enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
 enum { EV_KEY = 1, EV_BREAK = 2, EV_RUN = 3 };
 // the settings file: version 2's 24 words, the pads' settings from word 20 (version 3), SHRED in word 44 and from word
 // 48 the white keys' loops of the breaks that have some, a record each: the name (3 words), 16 keys (version 4)
-enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 4, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KEYS = 48,
+enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 5, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KICK = 45, FILE_KEYS = 48,
        KEY_RECORD = 3 + 16, KEY_RECORDS = 40, FILE_WORDS = FILE_KEYS + 1 + KEY_RECORDS * KEY_RECORD };
 static_assert(FILE_PS + PS_N <= FILE_SHRED, "the pads' settings fit the file");
 enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
@@ -66,11 +81,12 @@ enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
 enum { K_SHIFT = 38, K_HELP = 0, K_T1 = 6, K_T2 = 7, K_T3 = 8, K_T4 = 9, K_LIFT = 10, K_DROP = 11, K_CUT = 12, K_REC = 33, K_PLAY = 34,
        K_STOP = 35, K_LEFT = 36, K_RIGHT = 37 };
 // the pages, as LOAF BREAKER's domains: T1 HOME (PERFORM, then CHAOS), T2 SEQ (BRK SEQ), T3 EDIT (the break), T4 LFO (MIX)
-enum { PG_PERFORM, PG_CHAOS, PG_SHRED, PG_BRKSEQ, PG_BREAK, PG_MIX, PAGES };
+enum { PG_PERFORM, PG_CHAOS, PG_SHRED, PG_BRKSEQ, PG_KICK, PG_BREAK, PG_MIX, PAGES };
 // the SEL layer of the black keys (shift held): LOAF BREAKER's CHS, KBR, BTM, BSQ and the pads' LATCHes
-enum { SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_BSQ, SL_SHR };
+enum { SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_BSQ, SL_SHR, SL_KIL };
 // (RND's own LATCH is its held K4: SEL + RND is SHR, SHRED's move, as LOAF BREAKER's black key SHR)
-static const u8 SEL_LAYER[10] = {SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_LATCH, SL_LATCH, SL_BSQ, SL_LATCH, SL_SHR, SL_LATCH};
+// (REV's latch is its held K4 too: SEL + REV is KIL, the kicks quiet and back, as LOAF BREAKER's KIL key)
+static const u8 SEL_LAYER[10] = {SL_CHS, SL_KBR, SL_BTM, SL_KIL, SL_LATCH, SL_LATCH, SL_BSQ, SL_LATCH, SL_SHR, SL_LATCH};
 static const u8 SLOT_KEY[SLOTS] = {45, 46, 47, 16, 17, 18, 19, 20};
 static const u8 SLOT_FIRST[SLOTS] = {PAT_BREAK, PAT_PRE + 0, PAT_PRE + 2, PAT_PRE + 1, PAT_PRE + 3, PAT_PRE + 4, PAT_NEW + 5, PAT_SCH + 0};
 //                                   BREAK      AMEN         JUNGLE       TWO STEP     BREAKBEAT    HALFTIME     BREAKCORE    AMEN CUT
@@ -100,6 +116,7 @@ static volatile u32 white_held, focus_white;              // the white keys held
 static volatile u32 key_turned[KEYS * 4];                 // the held white key's knobs' detents, by slice and knob
 static volatile u32 key_resets;                           // SEL with a white key held: its loop back to the defaults
 static volatile u32 shr_down, shr_turned[4];              // SEL + RND held (SHR): K1-K4 SHRED's settings
+static volatile u32 kick_kill;                            // KIL (SEL + REV): the kicks quiet
 static u8 white_slice_of[24] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
                                 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 static volatile u32 rec_held;                             // REC held (watched on the page): PLAY then goes to the tape
@@ -181,6 +198,7 @@ extern "C" int loaf_key(const Op1fKey* e) {
             if (SEL_LAYER[pad] == SL_SHR) shr_down = 1;
             if (SEL_LAYER[pad] == SL_LATCH) pad_latch ^= bit;
             else if (SEL_LAYER[pad] == SL_KBR) kill_latch ^= 1u;
+            else if (SEL_LAYER[pad] == SL_KIL) kick_kill ^= 1u;
             else sel_presses[pad] = sel_presses[pad] + 1u;
         } else if (down) {
             pad_mask |= bit;
@@ -529,6 +547,10 @@ static struct {
     u32 page, help;                                       // the page shown; the shortcuts card on
     u32 seen_pad[PADS * 4];
     u32 seen_key[KEYS * 4], seen_key_resets, seen_shr[4], keys_of;   // keys_of: the break whose keys are in p.keys
+    u32 kpre, kpat, kdrive, klevel, ktone, klen, kduck;   // the kick's settings (kpre: the kicks pack's order)
+    i32 ktune;
+    u32 kseq, kjob_seq, kdone_seq, kjob_on, kback, kswap_frame, kaudition;   // its render: asked, doing, done
+    KickJob kjob;
     u32 ask_brk;                                          // the break picked goes to the stage once it is decoded
     Params p;
     u32 seen_turn[8], seen_click[4];
@@ -751,6 +773,15 @@ static void defaults() {
     ui.p.half = 0;
     padset_defaults(ui.p.ps);
     ui.p.shred = shred_pack(1, 0, 0, 0);                  // SNARE RUSH, by key (SEL + RND)
+    ui.kpre = 4;                                          // ROTTERDAM (LOAF BREAKER's first kick), no pattern yet
+    ui.kpat = KP_OFF;
+    ui.kdrive = 0;
+    ui.klevel = 70;
+    ui.ktone = 100;
+    ui.klen = 0;
+    ui.kduck = 40;
+    ui.ktune = 0;
+    ui.kseq = 1;
     ui.keys_of = 0xffffffffu;
     ui.pattern_back = PAT_PRE;                            // the ochre click brings AMEN first
     for (u32 i = 0; i < (u32)SLOTS; ++i) ui.slots[i] = SLOT_FIRST[i];
@@ -792,6 +823,19 @@ static void load() {
     if (ui.file[1] >= 3u && got >= (int)(FILE_PS + PS_N) * 4) {   // version 3: the pads' settings (each held to its range when used)
         for (u32 i = 0; i < (u32)PS_N; ++i) ui.p.ps[i] = (i32)ui.file[FILE_PS + i] - 1000;
     }
+    if (ui.file[1] >= 5u && got >= (int)(FILE_KEYS + 1) * 4) {   // version 5: the kick (each held to its range)
+        u32 a = ui.file[FILE_KICK], b2 = ui.file[FILE_KICK + 1], c2 = ui.file[FILE_KICK + 2];
+        ui.kpre = a & 255u;
+        ui.kpat = ((a >> 8) & 255u) < (u32)KICK_PATTERNS ? (a >> 8) & 255u : (u32)KP_OFF;
+        ui.kdrive = ((a >> 16) & 255u) <= 100u ? (a >> 16) & 255u : 0u;
+        ui.klevel = ((a >> 24) & 255u) <= 100u ? (a >> 24) & 255u : 70u;
+        ui.ktune = clampi((i32)(b2 & 255u) - 128, -12, 12);
+        ui.klen = ((b2 >> 8) & 255u) < (u32)KICK_LENS ? (b2 >> 8) & 255u : 0u;
+        ui.ktone = ((b2 >> 16) & 255u) <= 100u ? (b2 >> 16) & 255u : 100u;
+        ui.kduck = ((b2 >> 24) & 255u) <= 100u ? (b2 >> 24) & 255u : 40u;
+        kick_kill = c2 & 1u;
+        ui.kseq = ui.kseq + 1u;
+    }
     if (ui.file[1] >= 4u && got >= (int)(FILE_KEYS + 1) * 4) {   // version 4: SHRED, the breaks' white keys
         u32 sh = ui.file[FILE_SHRED];
         if ((sh & 255u) <= (u32)MOVES && ((sh >> 8) & 255u) <= (u32)MV_EVERY_OFF) ui.p.shred = sh & 0x0303ffffu;
@@ -831,6 +875,9 @@ static void save(u32 disk) {
     ui.file[17] = ui.slot_now;
     for (u32 i = 0; i < (u32)PS_N; ++i) ui.file[FILE_PS + i] = (u32)(ui.p.ps[i] + 1000);
     ui.file[FILE_SHRED] = ui.p.shred;
+    ui.file[FILE_KICK] = (ui.kpre & 255u) | (ui.kpat & 255u) << 8 | (ui.kdrive & 255u) << 16 | (ui.klevel & 255u) << 24;
+    ui.file[FILE_KICK + 1] = (u32)(ui.ktune + 128) | (ui.klen & 255u) << 8 | (ui.ktone & 255u) << 16 | (ui.kduck & 255u) << 24;
+    ui.file[FILE_KICK + 2] = kick_kill & 1u;
     u32 n = 0;
     for (u32 bi = 0; bi < nbreaks && n < (u32)KEY_RECORDS; ++bi) {   // the breaks with white keys of their own
         u32 any = 0;
@@ -849,7 +896,6 @@ static void save(u32 disk) {
     else op1f_log(2, LOG_FILE, 32, "loaf: loaf.bin not written (answer %d)", got);
 }
 
-static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 // the knobs of each page, without and with SEL (shift): the settings by their numbers
 enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, P_GATE, P_LEVEL, P_HALF, P_RESO,
@@ -857,7 +903,11 @@ enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, 
        P_RATE, P_RDECAY, P_RPITCH, P_REVSPD, P_FRZLEN, P_FRZPIT, P_HLFSPD, P_STOP, P_SPIN, P_GATERATE, P_GATELEN,
        P_RNDAMT, P_RNDPIT, P_TARGET, P_FRESO, P_FSPEED, P_LATCH,
        // SHRED (HOME's third tab, SHR held), a white key held (its loop)
-       P_MOVE, P_EVERY, P_SLEN, P_WHERE, P_KLEN, P_KPITCH, P_KMODE, P_KDECAY };
+       P_MOVE, P_EVERY, P_SLEN, P_WHERE, P_KLEN, P_KPITCH, P_KMODE, P_KDECAY,
+       // the kick (EDIT's first page)
+       P_KPRESET, P_KPATTERN, P_KDRIVE, P_KLEVEL, P_KTUNE, P_KLENGTH, P_KTONE, P_KDUCK };
+static const char* const KPAT_NAME[KICK_PATTERNS] = {"OFF", "4/4", "4/4 PUSH", "BREAK", "2-STEP", "HALF", "8THS", "16THS"};
+static const char* const KLEN_NAME[KICK_LENS] = {"FULL", "80 MS", "120 MS", "180 MS", "250 MS", "350 MS", "500 MS", "700 MS", "1 S"};
 static const char* const MOVE_NAME[MOVES + 1] = {"OFF", "SNARE RUSH", "DRILL BURST", "REVERSE", "TAPE STOP", "SLICE LOOP",
                                                  "7/8 BAR", "PITCH DIVE", "GATE CHOP"};
 static const char* const EVERY_NAME[8] = {"BY KEY", "1 BAR", "2 BARS", "4 BARS", "8 BARS", "16 BARS", "RANDOM", "OFF"};
@@ -891,10 +941,11 @@ static const u8 PAGE_KNOBS[PAGES][2][4] = {
     {{P_CHAOS, P_ROLLS, P_SEED, P_PATTERN}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},       // HOME › CHAOS
     {{P_MOVE, P_EVERY, P_SLEN, P_WHERE}, {P_PITCH, P_GATE, P_PATTERN, P_LEVEL}},       // HOME › SHRED
     {{P_PATTERN, P_HALF, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},     // SEQ › BRK SEQ
+    {{P_KPRESET, P_KPATTERN, P_KDRIVE, P_KLEVEL}, {P_KTUNE, P_KLENGTH, P_KTONE, P_KDUCK}},   // EDIT › KICK
     {{P_PITCH, P_GATE, P_LEVEL, P_BREAK}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},         // EDIT › BREAK
     {{P_LEVEL, P_FILTER, P_RESO, P_HALF}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},        // LFO › MIX
 };
-static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "HOME SHRED", "SEQ BRK SEQ", "EDIT BREAK", "LFO MIX"};
+static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "HOME SHRED", "SEQ BRK SEQ", "EDIT KICK", "EDIT BREAK", "LFO MIX"};
 
 static u32 step_break(i32 d) {                            // the break d places on by tempo; 1 when it moved
     u32 at = 0;
@@ -945,6 +996,20 @@ static u32 turn_param(u32 id, i32 d) {                    // a knob's detents; 1
         ui.p.shred = shred_pack(mv, ev, ln, wh);
         break;
     }
+    case P_KPRESET: case P_KDRIVE: case P_KTUNE: case P_KLENGTH: case P_KTONE: {   // the kick's sound: rendered again
+        u32 n = kick_count();
+        if (id == P_KPRESET && n) ui.kpre = (u32)clampi((i32)ui.kpre + (d > 0 ? 1 : -1), 0, (i32)n - 1);
+        else if (id == P_KDRIVE) ui.kdrive = (u32)clampi((i32)ui.kdrive + 2 * d, 0, 100);
+        else if (id == P_KTUNE) ui.ktune = clampi(ui.ktune + d, -12, 12);
+        else if (id == P_KLENGTH) ui.klen = (u32)clampi((i32)ui.klen + (d > 0 ? 1 : -1), 0, KICK_LENS - 1);
+        else if (id == P_KTONE) ui.ktone = (u32)clampi((i32)ui.ktone + 5 * d, 0, 100);
+        ui.kseq = ui.kseq + 1u;
+        if (!st_running) ui.kaudition = 1;                // (stopped: heard once rendered)
+        break;
+    }
+    case P_KPATTERN: ui.kpat = (u32)clampi((i32)ui.kpat + (d > 0 ? 1 : -1), 0, KICK_PATTERNS - 1); break;
+    case P_KLEVEL: ui.klevel = (u32)clampi((i32)ui.klevel + 2 * d, 0, 100); break;
+    case P_KDUCK: ui.kduck = (u32)clampi((i32)ui.kduck + 5 * d, 0, 100); break;
     default: break;
     }
     return 0;
@@ -1042,6 +1107,7 @@ static void knobs(u32 ms) {
         changed = 1;
         u32 id = PAGE_KNOBS[ui.page][0][k];
         if (k == 0 && id == P_BREAK) free_run = free_run ? 0u : 1u;   // the blue click on a page of the break: RUN
+        if (k == 0 && id == P_KPRESET) ui.p.kick_hits = ui.p.kick_hits + 1u;   // on the kick's: the kick, now
         else if (id == P_PATTERN) {                       // the pattern off, and back
             if (ui.p.pattern) {
                 ui.pattern_back = ui.p.pattern;
@@ -1124,10 +1190,19 @@ static void knobs(u32 ms) {
         ui.help = 0;
         for (; n && n < 16u; --n) {                       // (each press a step, two in a frame too)
             if (t == 0) ui.page = ui.page == PG_PERFORM ? (u32)PG_CHAOS : ui.page == PG_CHAOS ? (u32)PG_SHRED : (u32)PG_PERFORM;
-            else ui.page = t == 1 ? (u32)PG_BRKSEQ : t == 2 ? (u32)PG_BREAK : (u32)PG_MIX;
+            else ui.page = t == 1 ? (u32)PG_BRKSEQ : t == 2 ? (ui.page == PG_KICK ? (u32)PG_BREAK : (u32)PG_KICK) : (u32)PG_MIX;
         }
     }
     if (counted(&help_presses, &ui.seen_help)) ui.help ^= 1u;
+    {                                                     // the kick's PATTERN (KIL: none), LEVEL, DUCK to the engine
+        u32 kp = kick_kill ? (u32)KP_OFF : ui.kpat;
+        if (kp != ui.p.kick_pattern || ui.klevel != ui.p.kick_level || ui.kduck != ui.p.kick_duck) {
+            ui.p.kick_pattern = kp;
+            ui.p.kick_level = ui.klevel;
+            ui.p.kick_duck = ui.kduck;
+            changed = 1;
+        }
+    }
     if (!changed) return;
     if (ui.p.pattern) ui.pattern_back = ui.p.pattern;
     if (brk) ui.ask_brk = 1;                              // to the stage once it is decoded (the frame function)
@@ -1137,6 +1212,65 @@ static void knobs(u32 ms) {
 }
 
 // the picture of break i: each column's mean level, both ways from the middle
+// ---------------------------------------------------------------- the kick's render
+
+static u32 frames_seen;                                   // (the frame function's count)
+enum { KICK_WAVE = 0x4b494b00u };                         // (ui.wave_of: the picture is the kick's)
+static i16* kick_buf(u32 i) {                             // two places after the waveform's picture: one played, one made
+    return (i16*)(ui.memory + (u32)CACHE * (u32)LOAF_PLACE_BYTES + (u32)(WAVE_W * WAVE_H * 2) + i * (u32)LOAF_KICK_ROOM * 2u);
+}
+
+// the kick asked for (a preset, TUNE, DRIVE, TONE, LENGTH turned): made in the place not played, 8,192 samples a frame,
+// then handed to the stage; the place it left is made into only a frame later (the stage has moved off it by then)
+static void kick_work() {
+    u32 n = kick_count();
+    if (!n || !ui.memory) return;
+    if (ui.kpre >= n) ui.kpre = n - 1u;
+    if (ui.kjob_on && ui.kjob_seq != ui.kseq) ui.kjob_on = 0;   // (turned again meanwhile: from the start)
+    if (!ui.kjob_on && ui.kdone_seq != ui.kseq && frames_seen > ui.kswap_frame + 1u) {
+        const u8* slot = KICKS + 8u + 20u * ui.kpre;
+        u32 len = rd32b(slot + 12), off = rd32b(slot + 16);
+        kick_job_begin(ui.kjob, KICKS + off, len, ui.ktune, ui.kdrive, ui.ktone, ui.klen, (u32)LOAF_KICK_ROOM);
+        ui.kjob_seq = ui.kseq;
+        ui.kjob_on = 1;
+    }
+    if (!ui.kjob_on) return;
+    if (!kick_job_run(ui.kjob, kick_buf(ui.kback), 8192u)) return;
+    ui.kjob_on = 0;
+    ui.kdone_seq = ui.kjob_seq;
+    ui.p.kick_pcm = kick_buf(ui.kback);
+    ui.p.kick_len = ui.kjob.out_len;
+    ui.kback ^= 1u;
+    ui.kswap_frame = frames_seen;
+    if (ui.kaudition) {                                   // stopped: the new sound heard
+        ui.kaudition = 0;
+        ui.p.kick_hits = ui.p.kick_hits + 1u;
+    }
+    if (ui.wave_of == (u32)KICK_WAVE) ui.wave_of = 0xffffffffu;   // (its picture made again)
+    publish();
+}
+
+static void make_kick_wave() {                            // the kick's picture: each column's peak, both ways
+    ui.wave_of = KICK_WAVE;
+    unsigned short* px = wave_px();
+    for (u32 c = 0; c < (u32)(WAVE_W * WAVE_H); ++c) px[c] = 0;
+    const i16* k = ui.p.kick_pcm;
+    u32 len = k ? ui.p.kick_len : 0u;
+    if (!len) return;
+    u32 per = udiv(((u32)LOAF_KICK_ROOM) << 8, WAVE_W);   // (1.5 s across: the lengths compared)
+    for (u32 x = 0; x < (u32)WAVE_W; ++x) {
+        u32 a2 = (x * per) >> 8, z = ((x + 1u) * per) >> 8, peak = 0;
+        if (z > len) z = len;
+        for (u32 j = a2; j < z; ++j) {
+            i32 v = k[j];
+            u32 m = (u32)(v < 0 ? -v : v);
+            if (m > peak) peak = m;
+        }
+        u32 h = (peak * (u32)(WAVE_H / 2 - 2)) >> 15;
+        for (u32 y = (u32)(WAVE_H / 2) - h; y <= (u32)(WAVE_H / 2) + h; ++y) px[y * WAVE_W + x] = (unsigned short)AMBER;
+    }
+}
+
 static void make_wave(u32 i) {
     ui.wave_of = i;
     unsigned short* px = wave_px();
@@ -1235,6 +1369,22 @@ static void param_text(u32 id, char* out) {
     case P_EVERY: put(out, 0, EVERY_NAME[((ui.p.shred >> 8) & 255u) < 8u ? (ui.p.shred >> 8) & 255u : 0u]); break;
     case P_SLEN: put(out, 0, SLEN_NAME[(ui.p.shred >> 16) & 3u]); break;
     case P_WHERE: put(out, 0, WHERE_NAME[shred_where(ui.p.shred)]); break;
+    case P_KPRESET: {
+        if (!kick_count()) { put(out, 0, "NO KICKS"); break; }
+        char nm[13];
+        const char* k = kick_name(ui.kpre);
+        for (u32 c = 0; c < 12u; ++c) nm[c] = k[c];
+        nm[12] = 0;
+        put(out, 0, nm);
+        break;
+    }
+    case P_KPATTERN: put(out, 0, KPAT_NAME[ui.kpat < (u32)KICK_PATTERNS ? ui.kpat : 0u]); break;
+    case P_KDRIVE: if (ui.kdrive) put_int(out, 0, (i32)ui.kdrive); else put(out, 0, "OFF"); break;
+    case P_KLEVEL: put_int(out, 0, (i32)ui.klevel); break;
+    case P_KTUNE: put(out, put_int(out, put(out, 0, ui.ktune > 0 ? "+" : ""), ui.ktune), "ST"); break;
+    case P_KLENGTH: put(out, 0, KLEN_NAME[ui.klen < (u32)KICK_LENS ? ui.klen : 0u]); break;
+    case P_KTONE: if (ui.ktone >= 100u) put(out, 0, "OPEN"); else put_int(out, 0, (i32)ui.ktone); break;
+    case P_KDUCK: if (ui.kduck) put_int(out, 0, (i32)ui.kduck); else put(out, 0, "OFF"); break;
     default: break;
     }
 }
@@ -1243,8 +1393,9 @@ static const char* param_name(u32 id) {
     static const char* const N[] = {"", "BREAK", "PATTERN", "CHAOS", "ROLLS", "SEED", "BRK FLT", "PITCH", "GATE", "LEVEL", "BREAK TIME", "RESO",
                                     "RATE", "DECAY", "PITCH", "SPEED", "LENGTH", "PITCH", "SPEED", "STOP", "SPIN UP", "RATE", "LENGTH",
                                     "AMOUNT", "PITCH", "TARGET", "RESO", "SPEED", "LATCH",
-                                    "MOVE", "EVERY", "LENGTH", "WHERE", "LENGTH", "PITCH", "MODE", "DECAY"};
-    return id <= (u32)P_KDECAY ? N[id] : "";
+                                    "MOVE", "EVERY", "LENGTH", "WHERE", "LENGTH", "PITCH", "MODE", "DECAY",
+                                    "KICK", "PATTERN", "DRIVE", "LEVEL", "TUNE", "LENGTH", "TONE", "DUCK"};
+    return id <= (u32)P_KDUCK ? N[id] : "";
 }
 
 static u32 param_lit(u32 id) {
@@ -1256,12 +1407,21 @@ static u32 param_lit(u32 id) {
     case P_PITCH: return ui.p.pitch != 0;
     case P_GATE: return ui.p.gate < 100u;
     case P_HALF: return ui.p.half != 0;
+    case P_MOVE: return (ui.p.shred & 255u) != 0;
+    case P_KPRESET: return kick_count() != 0;
+    case P_KPATTERN: return ui.kpat != (u32)KP_OFF && !kick_kill;
+    case P_KDRIVE: return ui.kdrive != 0;
+    case P_KLEVEL: return ui.klevel != 0;
+    case P_KTUNE: return ui.ktune != 0;
+    case P_KLENGTH: return ui.klen != 0;
+    case P_KTONE: return ui.ktone < 100u;
+    case P_KDUCK: return ui.kduck != 0;
     default: return 0;
     }
 }
 
 static const unsigned KNOB_COLOUR[4] = {BLUE, OCHRE, GREY, RED};
-static const char* const SEL_NAME[10] = {"CHS", "KBR", "BTM", "REV", "FRZ", "HLF", "BSQ", "GAT", "SHR", "FLT"};
+static const char* const SEL_NAME[10] = {"CHS", "KBR", "BTM", "KIL", "FRZ", "HLF", "BSQ", "GAT", "SHR", "FLT"};
 
 // BRK SEQ's lanes as the engine has them (KICK SNARE HAT LOOP, the FX row), a column a 16th, the playing one lit
 static void paint_lanes(void* c) {
@@ -1317,16 +1477,28 @@ static void paint_help(void* c) {
         "PLAY  PLAY / STOP THE LOOP (REC+PLAY: TAPE)",
         "STOP  STOP     SHIFT  SEL (+KNOB, +BLACK KEY)",
         "< >   OCT- OCT+: PITCH (BOTH: 0)",
-        "T1 HOME (AGAIN: CHAOS, SHRED)  T2 SEQ  T3 EDIT  T4 MIX",
+        "T1 HOME (AGAIN: CHAOS, SHRED)  T2 SEQ  T3 KICK/BREAK  T4 MIX",
         "1-8   BRK SEQ PATTERNS (SEL+1-8: KEEP)",
         "LIFT / DROP  BREAK BEFORE / AFTER",
         "SCISSORS  CHS: CHAOS OFF / ON",
-        "SEL+BLACK  CHS KBR BTM REV FRZ HLF BSQ GAT SHR FLT",
+        "SEL+BLACK  CHS KBR BTM KIL FRZ HLF BSQ GAT SHR FLT",
         "HOLD A KEY + K1-K4: ITS SETTINGS (WHITE: ITS LOOP)",
         "SEL+WHITE 1 2  SLICES 15 16      HELP: CLOSE",
     };
     op1f_paint_box(c, 0, 0, 480, 224, BLACK);
     for (u32 i = 0; i < 11u; ++i) text_at(c, 10, 6 + (i32)i * 19, L[i], i ? LIGHT : RED, i ? 1 : 2);
+}
+
+static int paint_kick_page(void* c) {                     // the kick's picture in the break's place; 0: no kicks pack
+    op1f_paint_box(c, WAVE_X, WAVE_Y, WAVE_W, WAVE_H, BLACK);
+    if (!kick_count()) {
+        text_at(c, WAVE_X + 12, WAVE_Y + 30, "NO KICKS: INSTALL LOAF KICKS.PACK", RED, 2);
+        return 1;
+    }
+    if (ui.wave_of != (u32)KICK_WAVE) make_kick_wave();
+    op1f_paint_block(c, WAVE_X, WAVE_Y, WAVE_W, WAVE_H, wave_px(), WAVE_W, 0);
+    if (ui.kjob_on) text_at(c, WAVE_X + 6, WAVE_Y + 4, "MAKING", GREY, 1);
+    return 1;
 }
 
 static void paint(void* c, u32 shift) {
@@ -1377,9 +1549,11 @@ static void paint(void* c, u32 shift) {
         u32 bad = (!ok_master && ui.memory) || h >= (u32)HOSTS;
         text_at(c, 472 - text_w(ui.text, 1), 26, ui.text, bad ? RED : MID, 1);
     }
+    if (ui.page == PG_KICK && !paint_kick_page(c)) return;
     if (!b || ready[shown] != 1u) return;
     if (ui.page == PG_BRKSEQ) {
         paint_lanes(c);
+    } else if (ui.page == PG_KICK) {
     } else {
         if (ui.wave_of != shown) make_wave(shown);
         // the slices: the one sounding lit, a key's loop in blue, a roll's in red; the roles on top
@@ -1416,7 +1590,7 @@ static void paint(void* c, u32 shift) {
         if (shift) {
             u32 sl = SEL_LAYER[k];
             u32 lit = sl == SL_LATCH ? la : sl == SL_KBR ? kill_latch : sl == SL_BTM ? ui.p.half : sl == SL_BSQ ? ui.p.pattern != 0
-                      : sl == SL_SHR ? st_moving : ui.p.chaos != 0;
+                      : sl == SL_SHR ? st_moving : sl == SL_KIL ? kick_kill : ui.p.chaos != 0;
             op1f_paint_box(c, x, 134, 44, 18, lit ? SKY : DARK);
             text_mid(c, x + 22, 140, SEL_NAME[k], lit ? BLACK : WHITE, 1);
         } else {
@@ -1501,7 +1675,7 @@ static void paint(void* c, u32 shift) {
     }
 }
 
-static u32 frames_seen, said_blocks;
+static u32 said_blocks;
 
 extern "C" void loaf_frame(const Op1fFrame* now) OP1F_NAMED("loaf_frame");
 extern "C" void loaf_frame(const Op1fFrame* now) {
@@ -1535,6 +1709,7 @@ extern "C" void loaf_frame(const Op1fFrame* now) {
         want(ui.sel);
         want(st_break);
         work_job();
+        kick_work();
         if (ui.ask_brk && ready[ui.sel] == 1u) {
             ui.ask_brk = 0;
             queued_brk = ui.sel;

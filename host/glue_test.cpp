@@ -15,6 +15,7 @@
 #include <cmath>
 
 const unsigned char* host_banks[5];
+const unsigned char* host_kicks;
 extern "C" const Op1fCard op1f_card_loaf = {};
 
 static std::string out_dir;
@@ -280,6 +281,8 @@ int main(int argc, char** argv) {
         banks[k] = read_file(dir + "/bank_" + std::to_string(k + 1) + ".bin");
         host_banks[k] = banks[k].empty() ? 0 : banks[k].data();
     }
+    static std::vector<u8> kicks = read_file(dir + "/kicks/kicks_ima.bin");
+    host_kicks = kicks.empty() ? 0 : kicks.data();
     remove((out_dir + "/loaf.bin").c_str());
     if (getenv("LOAF_OLD_FILE")) {                           // an older loaf.bin to start from
         std::vector<u8> old = read_file(getenv("LOAF_OLD_FILE"));
@@ -293,7 +296,11 @@ int main(int argc, char** argv) {
            breaks[ui.sel].name, ui.p.pattern, ui.p.chaos, ui.p.filter, ui.p.half, ui.slots[0], ui.slots[1], ui.slots[2], ui.slots[3],
            ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.shred,
            find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][4] : 0u, find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][7] : 0u);
-    if (getenv("LOAF_OLD_FILE")) return 0;
+    if (getenv("LOAF_OLD_FILE")) {
+        printf("kick read: %s, PATTERN %u, DRIVE %u, LEVEL %u, DUCK %u, KIL %u\n", kick_count() ? kick_name(ui.kpre) : "-", ui.kpat, ui.kdrive,
+               ui.klevel, ui.kduck, kick_kill);
+        return 0;
+    }
     // no run(ON): loaf chosen and on, but its screen not entered since the start (the base says run(ON) only there)
     advance(2.0);
     key_event(7, 1);                                         // stopped: a white key (C, the fifth) at once, held
@@ -391,6 +398,36 @@ int main(int argc, char** argv) {
     }
     printf("SHRED %08x fired %u, a move heard in %u of 300 looks\n", ui.p.shred, ui.p.shred_fire, moving);
     press(K_T1);                                             // back to PERFORM
+    // the kick: T3 (EDIT's first page), TERROR, 4/4, DUCK; its picture; KIL
+    press(K_T3);
+    advance(0.05);
+    turn(0, 2);                                              // KICK: ROTTERDAM -> INDUSTRIAL -> TERROR
+    turn(1, 1);                                              // PATTERN 4/4
+    turn(2, 10);                                             // DRIVE 20
+    advance(0.6);                                            // (rendered in parts meanwhile)
+    shot("page_kick", 0);
+    printf("kick: %s, PATTERN %u, DRIVE %u, LEVEL %u, DUCK %u; rendered %u samples (asked %u, done %u); the engine's pattern %u\n",
+           kick_name(ui.kpre), ui.kpat, ui.kdrive, ui.klevel, ui.kduck, ui.p.kick_len, ui.kseq, ui.kdone_seq, params.kick_pattern);
+    {
+        u32 starts = 0, was = eng.kick_pos;
+        for (int q = 0; q < 400; ++q) {
+            advance(0.005);
+            if (eng.kick_pos < was) ++starts;
+            was = eng.kick_pos;
+        }
+        printf("kick: %u kicks heard in 2 s of the loop\n", starts);
+    }
+    key_event(8, 1, 0, 1);                                   // SEL + REV: KIL
+    key_event(8, 0, 0, 1);
+    advance(0.3);
+    printf("KIL: the engine's pattern %u\n", params.kick_pattern);
+    key_event(8, 1, 0, 1);                                   // and back
+    key_event(8, 0, 0, 1);
+    advance(0.1);
+    press(K_T3);                                             // T3 again: EDIT BREAK
+    advance(0.05);
+    printf("T3 again: %s\n", PAGE_NAME[ui.page]);
+    press(K_T1);
     key_event(8, 1);                                         // REV held again: LATCH off
     turn(3, -1);
     key_event(8, 0);

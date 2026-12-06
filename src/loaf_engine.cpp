@@ -127,6 +127,12 @@ void copy_params(Params* to, const Params* from) {
     for (u32 i = 0; i < (u32)KEYS; ++i) to->keys[i] = from->keys[i];
     to->shred = from->shred;
     to->shred_fire = from->shred_fire;
+    to->kick_pcm = from->kick_pcm;
+    to->kick_len = from->kick_len;
+    to->kick_pattern = from->kick_pattern;
+    to->kick_level = from->kick_level;
+    to->kick_duck = from->kick_duck;
+    to->kick_hits = from->kick_hits;
 }
 
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -396,6 +402,97 @@ void adpcm_decode_part(const u8* src, i16* dst, u32 from, u32 to, i32* pred_io, 
     }
     *pred_io = pred;
     *index_io = index;
+}
+
+// ---------------------------------------------------------------- the kick's render
+
+static const u16 KICK_TONE_Q15[21] = {921, 1149, 1432, 1783, 2217, 2752, 3409, 4212, 5186, 6359, 7757, 9405, 11315,
+                                      13489, 15904, 18505, 21204, 23876, 26369, 28529, 30237};   // 200 Hz .. 18 kHz
+static const u16 KICK_LEN_SMP[KICK_LENS] = {0, 3528, 5292, 7938, 11025, 15435, 22050, 30870, 44100};   // 80 .. 1000 ms
+
+static inline i32 adpcm_next(const u8* src, u32 k, i32* pred, i32* index) {   // sample k of a stream, decoded in order
+    u32 code = (k & 1u) ? (u32)(src[k >> 1] >> 4) : (u32)(src[k >> 1] & 15u);
+    i32 step = IMA_STEP[*index], diff = step >> 3;
+    if (code & 4u) diff += step;
+    if (code & 2u) diff += step >> 1;
+    if (code & 1u) diff += step >> 2;
+    i32 p = *pred + ((code & 8u) ? -diff : diff);
+    *pred = p > 32767 ? 32767 : p < -32768 ? -32768 : p;
+    i32 ix = *index + IMA_ADJ[code];
+    *index = ix < 0 ? 0 : ix > 88 ? 88 : ix;
+    return *pred;
+}
+
+void kick_job_begin(KickJob& j, const u8* codes, u32 src_len, i32 tune, u32 drive, u32 tone, u32 length, u32 room) {
+    tune = clampi(tune, -12, 12);
+    j.codes = codes;
+    j.src_len = src_len;
+    j.ratio_q16 = PITCH_Q14[tune + (i32)PITCH_Q14_LO] << 2;           // the source's samples an output's
+    j.gain_q8 = 256u + (drive > 100u ? 100u : drive) * 38u;            // DRIVE 100: x 16
+    j.tone_q15 = tone >= 100u ? 32767u : KICK_TONE_Q15[tone / 5u];     // (a constant divisor)
+    u32 n = muldiv(src_len > 1u ? src_len - 1u : 0u, 65536u, j.ratio_q16);   // the outputs the source makes
+    if (length && length < (u32)KICK_LENS) {
+        u32 l = KICK_LEN_SMP[length] + 441u;                           // its length and the fade after (no division)
+        if (l < n) n = l;
+    }
+    if (n > room) n = room;
+    j.out_len = n;
+    j.fade_from = n > 441u ? n - 441u : 0u;
+    j.fade_step = 74u;                                                 // 32767 / 441
+    j.at = 0;
+    j.pos_q16 = 0;
+    j.dk = 0;
+    j.pred = 0;
+    j.index = 0;
+    j.prev = 0;
+    j.cur = src_len ? adpcm_next(codes, 0, &j.pred, &j.index) : 0;
+    j.lp = 0;
+    j.gfade = 32767u;
+    j.done = n == 0;
+}
+
+u32 kick_job_run(KickJob& j, i16* __restrict dst, u32 most) {
+    u32 at = j.at, end = at + most < j.out_len ? at + most : j.out_len;
+    u32 pos = j.pos_q16, dk = j.dk, gf = j.gfade;
+    i32 pred = j.pred, index = j.index, prev = j.prev, cur = j.cur, lp = j.lp;
+    const u32 gain = j.gain_q8, tq = j.tone_q15;
+    for (; at < end; ++at) {
+        u32 i = pos >> 16;
+        while (dk < i + 1u && dk + 1u < j.src_len) {   // the source decoded up to sample i + 1
+            prev = cur;
+            cur = adpcm_next(j.codes, ++dk, &pred, &index);
+        }
+        i32 a = dk == i + 1u ? prev : cur, b = cur;
+        i32 y = a + (((b - a) * (i32)((pos & 65535u) >> 1)) >> 15);
+        if (gain > 256u) {                                // DRIVE: louder into 1.5u - 0.5u^3, flat past 1
+            i32 u = (y * (i32)gain) >> 8;
+            if (u > 32767) u = 32767;
+            if (u < -32767) u = -32767;
+            i32 u3 = (((u * u) >> 15) * u) >> 15;
+            y = (3 * u - u3) >> 1;
+        }
+        if (tq < 32767u) {                                // TONE: a one-pole low-pass
+            lp += ((y - lp) * (i32)tq) >> 15;
+            y = lp;
+        }
+        if (at >= j.fade_from) {                          // the end faded out
+            y = (y * (i32)gf) >> 15;
+            gf = gf > j.fade_step ? gf - j.fade_step : 0u;
+        }
+        dst[at] = (i16)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+        pos += j.ratio_q16;
+    }
+    j.at = at;
+    j.pos_q16 = pos;
+    j.dk = dk;
+    j.gfade = gf;
+    j.pred = pred;
+    j.index = index;
+    j.prev = prev;
+    j.cur = cur;
+    j.lp = lp;
+    j.done = at >= j.out_len;
+    return j.done;
 }
 
 // ---------------------------------------------------------------- voices
@@ -845,6 +942,8 @@ static void on_step_in(Engine& e) {
     }
     i32 keep = e.step_pitch;
     e.key_pitch = 0;                      // the loop's own sound now, not a key's
+    if (e.p.kick_pattern == (u32)KP_BREAK && sl >= 0 && (u32)sl < b->nslices && (b->roles[sl] & 1u))
+        e.kick_trig = e.frame_i;          // (BREAK: a kick with each of the break's own)
     trigger(e, sl, rev);
     e.step_pitch = keep;
     if (cut && sl >= 0) e.v[e.cur].gate_left = (i32)(((b->slice[sl + 1] - b->slice[sl]) << 12) >> 2);
@@ -901,6 +1000,11 @@ void init(Engine& e) {
     e.key_pitch = 0;
     e.key_mode = 0;
     e.key_envf = 0;
+    e.kick_pos = 0xffffffffu;
+    e.kick_trig = 0xffffffffu;
+    e.duck_q15 = 32767;
+    e.kick_hits_seen = 0;
+    e.frame_i = 0;
     e.pitch_cache_q8 = 0x7fffffff;
     e.rng = 0x9E3779B9u;
     e.p.gate = 100;
@@ -1042,7 +1146,10 @@ void silence(Engine& e) {
     e.bc_tdec = 0;
 }
 
-int sounding(const Engine& e) { return e.v[0].active || e.v[1].active; }
+int sounding(const Engine& e) {
+    return e.v[0].active || e.v[1].active || (e.p.kick_pcm && e.kick_pos < e.p.kick_len) || e.p.kick_hits != e.kick_hits_seen ||
+           e.duck_q15 < 32767u;
+}
 
 void status(const Engine& e, Status* s) {
     const Voice* c = &e.v[e.cur];
@@ -1241,6 +1348,10 @@ static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half
         if (due) {                        // HALF TIME: the break's step every other 16th of the tempo
             if (!e.p.half || !((e.steps_total - e.pat_org) & 1u)) on_step(e);
             else e.gate_pos = 0;
+            // the kick's PATTERN, a bit a 16th of the bar: 4/4, 4/4 with a push before the bar, -, 2-STEP, HALF, 8THS, 16THS
+            static const u16 KICK_BITS[KICK_PATTERNS] = {0, 0x1111, 0x9111, 0, 0x0401, 0x0101, 0x5555, 0xffff};
+            if (e.p.kick_pattern < (u32)KICK_PATTERNS && ((KICK_BITS[e.p.kick_pattern] >> (e.steps_total & 15u)) & 1u))
+                e.kick_trig = e.frame_i;
             ++e.steps_total;
         }
         if (e.sr_slice >= 0) {            // a step's ROLL: its slice again
@@ -1400,6 +1511,7 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
     while (i < frames) {
         u32 seg = fast_frames(e, frames - i);
         if (!seg) {
+            e.frame_i = i;
             slow_frame(e, acc + i, tape_dec, tape_inc, half_gate, gate_per);
             ++e.frames;
             ++i;
@@ -1460,11 +1572,22 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
         e.frames += seg;
         i += seg;
     }
-    // the pass after: the filter, KILL, the level, as each frame always had them, the state in locals
+    // the pass after: the filter, KILL, the level, as each frame always had them, the state in locals; then the kick
+    // (the break ducked under it) and the knee
     const u32 mode = e.f_mode, level = e.level_q15, kt = e.kill ? 0u : 32767u;
     const i32 f = (i32)e.f_coef, q = e.f_q;
     i32 lp = e.f_lp, bp = e.f_bp;
     u32 kamp = e.kill_amp, clipped = 0;
+    if (e.p.kick_hits != e.kick_hits_seen) {              // the page's audition: a kick now
+        e.kick_hits_seen = e.p.kick_hits;
+        e.kick_trig = 0;
+    }
+    const i16* __restrict kpcm = e.p.kick_pcm;
+    const u32 klen = kpcm ? e.p.kick_len : 0u, ktrig = kpcm ? e.kick_trig : 0xffffffffu;
+    const i32 klevel = (i32)(e.p.kick_level > 100u ? 100u : e.p.kick_level) * 327;
+    const u32 dfloor = 32767u - (e.p.kick_duck > 100u ? 100u : e.p.kick_duck) * 300u;   // DUCK 100: the break to ~8 %
+    u32 kpos = e.kick_pos < klen ? e.kick_pos : klen, dg = e.duck_q15;
+    e.kick_trig = 0xffffffffu;
     for (u32 j = 0; j < frames; ++j) {
         i32 x = acc[j] >> 14;
         if (mode) {                       // a state-variable filter (Chamberlin's), its state held to 4x full scale
@@ -1487,6 +1610,16 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
         }
         if (kamp < 32760u) x = (x * (i32)kamp) >> 15;
         x = (x * (i32)level) >> 15;
+        if (j == ktrig) {                 // the kick from its start, the break down under it
+            kpos = 0;
+            if (dfloor < dg) dg = dfloor;
+        }
+        if (dg < 32767u) {                // the duck let go in ~180 ms
+            x = (x * (i32)dg) >> 15;
+            dg += ((32767u - dg) >> 13) + 1u;
+            if (dg > 32767u) dg = 32767u;
+        }
+        if (kpos < klen) x += (kpcm[kpos++] * klevel) >> 15;
         if (x > 24576 || x < -24576) {    // a soft knee from 3/4 of full scale, flat at 5/4 (LOAF BREAKER's limiter and
             i32 m = x < 0 ? -x : x;       // soft clip, cheaply: the resonance's peaks rounded, not cut)
             if (m >= 40960) {
@@ -1504,6 +1637,8 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
     e.f_lp = lp;
     e.f_bp = bp;
     e.kill_amp = kamp;
+    e.kick_pos = kpos;
+    e.duck_q15 = dg;
     e.clipped += clipped;
 }
 

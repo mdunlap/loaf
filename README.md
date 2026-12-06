@@ -12,8 +12,15 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` (version 4) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
+| `out/loaf.pack` (version 8) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
 | `out/loaf breaks 2.pack`, `3`, `4` (version 2) | The other 71 breaks of LOAF BREAKER's library, 23–24 each | `loaf.pack` |
+| `out/loaf kicks.pack` (version 1) | LOAF BREAKER's eleven built-in kicks (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), 340 KB | `loaf.pack` |
+
+The kicks are LOAF BREAKER's own: `tools/render_kicks.c` builds its kick synth (`app/dsp/kick.c` and the KICK EQ)
+on the computer and records each built-in kick as a fresh FM-1 plays it, the preset's SYNTH, TAIL and EQ included
+(1.0–1.5 s each, IMA ADPCM, 28–42 dB SNR). On the unit the kick picked is rendered again with your TUNE, DRIVE, TONE
+and LENGTH into a buffer (in the frame function, a few frames' work), and the sound stage only plays that buffer, so
+the kick costs the stage almost nothing.
 
 With all four you have LOAF BREAKER's whole 98-break library, ordered by tempo. The breaks are at **44,100 Hz**,
 the OP-1 field's own rate and the WAVs' own (LOAF BREAKER's FM-1 bank is at 22,050 Hz for its flash): the whole top
@@ -31,7 +38,8 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
    and its [guide](https://github.com/LaP0573/open-field/blob/main/docs/guide.md). On a Mac that means Chrome,
    `python3` and `brew install libusb`.
 2. Start the OP-1 normally, plug it in, open the install page in Chrome and click **connect**.
-3. In the packs section click **+**, pick `out/loaf.pack` and the three `loaf breaks` packs, and send the change.
+3. In the packs section click **+**, pick `out/loaf.pack`, the three `loaf breaks` packs and `loaf kicks.pack`, and
+   send the change.
    Press **T1** on the OP-1 to confirm; it restarts.
 4. If anything goes wrong at start-up, hold the **help** key while switching on: the unit starts without packs that
    once, and you can take `loaf` off again from the install page.
@@ -50,6 +58,13 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
   jungle chops 3/32, 3/16, 3/8; shown as music: 1/64 … 2 BARS), **PITCH** (−12 … +12), **MODE** (LOOP, PING-PONG,
   REVERSE, ONE SHOT), **DECAY** (each repeat fading to −40 dB in 25 ms … 2 s). **SEL** while the key is held puts it
   back (one slice, no pitch, LOOP, no decay). With two keys held the last one pressed has the knobs.
+- **The kick** (T3: EDIT › KICK; T3 again: EDIT › BREAK): **KICK** (the eleven), **PATTERN** (OFF, 4/4, 4/4 PUSH with
+  a kick before the bar, BREAK: with the break's own kicks, 2-STEP, HALF, 8THS, 16THS), **DRIVE** (into a soft clip;
+  OFF: the kick as LOAF BREAKER makes it), **LEVEL**; with SEL **TUNE** (±12), **LENGTH** (FULL, 80 ms … 1 s),
+  **TONE** (darker … OPEN), **DUCK** (how far the break goes down under each kick, back in ~180 ms). The page shows
+  the kick's shape. Stopped, a turn of its sound plays it once; the blue knob's click plays it. **SEL + REV** is
+  KIL: the kicks quiet and back (REV's own latch is its held K4). The kick plays while the loop runs (tape, MIDI clock
+  or PLAY), on the tempo's 16ths, and goes out with the break.
 - **SHRED** (T1 a third time: HOME › SHRED) plays a breakcore move over the break: **MOVE** (SNARE RUSH, DRILL BURST,
   REVERSE, TAPE STOP, SLICE LOOP, 7/8 BAR, PITCH DIVE, GATE CHOP), **EVERY** (OFF, BY KEY, every 1/2/4/8/16 bars,
   RANDOM), **LENGTH** (AUTO, 1/4, 1/2, 1 BAR), **WHERE** (BAR END, BAR START, NEXT BEAT). **SEL + RND** is LOAF
@@ -88,7 +103,7 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
 | ← / → (octave keys) | OCT− / OCT+ | The break's PITCH a semitone down / up; both together: back to 0 (0 at every start, as on LOAF BREAKER) |
 | T1 | HOME | PERFORM; T1 again: CHAOS, again: SHRED |
 | T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, the 8 slots, BREAK TIME |
-| T3 | EDIT | SOUNDS › BREAK: pitch, gate, level |
+| T3 | EDIT | SOUNDS › KICK: the kick; T3 again: SOUNDS › BREAK: pitch, gate, level |
 | T4 | LFO | MIX: level, filter, its resonance |
 | 1–8 | BRK SEQ's patterns | Slots: BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE, AMEN CUT to start; a pattern comes in at the next bar |
 | lift / drop | ALGORITHM | The break before / after (by tempo; at the next bar) |
@@ -104,6 +119,8 @@ The knobs, by page (with SEL: the second line):
 | HOME › CHAOS | CHAOS | ROLLS | SEED | PATTERN |
 | HOME › SHRED | MOVE | EVERY | LENGTH | WHERE |
 | SEQ › BRK SEQ | PATTERN | BREAK TIME | CHAOS | BRK FLT |
+| EDIT › KICK | KICK | PATTERN | DRIVE | LEVEL |
+|  | TUNE | LENGTH | TONE | DUCK |
 | EDIT › BREAK | PITCH | GATE | LEVEL | BREAK |
 | LFO › MIX | LEVEL | BRK FLT | RESO | BREAK TIME |
 
@@ -133,6 +150,13 @@ stages, before `loaf` by name, take the 174,000 cycles; the log names them). The
 begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
+
+Version 8 (this one): the kick. The eleven kicks rendered by LOAF BREAKER's own DSP (checked by ear-free numbers:
+lengths, peaks, SNR); on the host each rendered again with TUNE, DRIVE, TONE and LENGTH in parts, each PATTERN
+counted over 8 bars (4/4: 4 a bar, 4/4 PUSH 5, 2-STEP and HALF 2, 8THS 8, 16THS 16), DUCK lowering the break, the
+audition stopped; with the kick off the engine is bit for bit version 7's (45 runs). The glue test opens EDIT ›
+KICK, turns its knobs, hears 4/4 with the loop, KIL, and reads the kick back from the settings file (version 5).
+On the host a kick sounding every 16th costs the stage about 6 % more.
 
 Version 7 (this one): the white keys' loops and SHRED's moves. On the host each move fired by its key plays its own
 length (4 to 16 16ths), EVERY / LENGTH / WHERE as LOAF BREAKER's (`shred` scenario); a key held in each MODE, LENGTH,

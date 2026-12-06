@@ -74,6 +74,24 @@ static inline u32 ks_pack(u32 len, i32 pitch, u32 mode, u32 decay) {
     return ((len ^ 3u) & 15u) | (pitch ? (u32)(pitch + 128) << 8 : 0u) | (decay & 15u) << 16 | (mode & 3u) << 24;
 }
 
+// the kick (LOAF BREAKER's, rendered from its built-in kicks by the glue into a buffer): on the 16ths of its PATTERN,
+// or with the break's own kicks (BREAK), the break ducked under it; added after the break's filter and LEVEL
+enum { KP_OFF, KP_44, KP_PUSH, KP_BREAK, KP_2STEP, KP_HALF, KP_8THS, KP_16THS, KICK_PATTERNS };
+
+// the kick's render, in parts (the frame function's): one of the built-in kicks (IMA ADPCM, loaf kicks.pack) into a
+// buffer, retuned (TUNE, -12..12 semitones), driven into a soft clip (DRIVE 0..100, 0 as LOAF BREAKER made it),
+// darkened (TONE 0..100, 100 open) and cut (LENGTH: 0 all of it, else KICK_LEN_MS's, with a 10 ms fade)
+enum { KICK_LENS = 9 };
+struct KickJob {
+    const u8* codes;
+    u32 src_len, ratio_q16, gain_q8, tone_q15, out_len, fade_from, fade_step;
+    u32 at, pos_q16, dk, gfade;
+    i32 pred, index, prev, cur, lp;
+    u32 done;
+};
+void kick_job_begin(KickJob& j, const u8* codes, u32 src_len, i32 tune, u32 drive, u32 tone, u32 length, u32 room);
+u32 kick_job_run(KickJob& j, i16* dst, u32 most);   // 1: done (j.out_len samples in dst)
+
 // SHRED's moves (LOAF BREAKER's HOME › SHRED): a breakcore move over a bar's last 16ths
 enum { MOVES = 8, MV_EVERY_OFF = 7 };
 static inline u32 shred_where(u32 sh) { u32 w = (sh >> 24) & 3u; return w == 3u ? 0u : w; }   // (no % 3: a runtime call)
@@ -96,6 +114,12 @@ struct Params {
     u32 keys[KEYS];  // the white keys' own loops (ks_*), for the break playing
     u32 shred;       // shred_pack: MOVE (0 off, 1..MOVES), EVERY (0 by key, 1..5 every 1..16 bars, 6 random), LENGTH, WHERE
     u32 shred_fire;  // a count: one more, a move at this bar's end (or the next)
+    const i16* kick_pcm;   // the kick, rendered (0: none)
+    u32 kick_len;
+    u32 kick_pattern;      // KP_*
+    u32 kick_level;        // 0..100
+    u32 kick_duck;         // 0..100: how far the break goes down under each kick
+    u32 kick_hits;         // a count: one more, a kick now (the page's audition)
 };
 void copy_params(Params* to, const Params* from);   // word by word (no memcpy is linked)
 
@@ -192,6 +216,8 @@ struct Engine {
     u32 key_mode, key_envf;
     u32 bc_from, bc_seen;    // SHRED: the move playing's first 16th (0xffffffff none), the fires seen
     u32 bc_mv;               // 1: this 16th is a move's
+    u32 kick_pos, kick_trig; // the kick's place (kick_len: quiet); the frame of this block it starts on (none: ~0)
+    u32 duck_q15, kick_hits_seen, frame_i;   // the break's level under the kick; the auditions heard; this frame
     u32 level_q15;
     u32 kill, kill_amp;      // KILL: the break silent (Q15 fade), the clock running on
     // counters

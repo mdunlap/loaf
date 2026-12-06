@@ -228,6 +228,77 @@ int main(int argc, char** argv) {
         p.shred = 0;
         set_params(eng, p);
         render_frames(bar);
+    } else if (sc == "kick") {            // the kicks (build/kicks/kicks_ima.bin): each rendered, then patterns, DUCK
+        FILE* kf = fopen("build/kicks/kicks_ima.bin", "rb");
+        if (!kf) { fprintf(stderr, "no build/kicks/kicks_ima.bin\n"); return 1; }
+        static std::vector<u8> kb(400000);
+        size_t got = fread(kb.data(), 1, kb.size(), kf);
+        fclose(kf);
+        u32 count = kb[4] | kb[5] << 8;
+        static i16 kbuf[66150];
+        static KickJob job;
+        auto slot = [&](u32 i, u32* len) { const u8* q = &kb[8 + 20 * i]; *len = q[12] | q[13] << 8 | q[14] << 16 | (u32)q[15] << 24;
+                                           u32 off = q[16] | q[17] << 8 | q[18] << 16 | (u32)q[19] << 24; return &kb[off]; };
+        printf("  %u kicks, %zu bytes\n", count, got);
+        struct { u32 pre; i32 tune; u32 drive, tone, len; } rs[] = {{6, 0, 0, 100, 0}, {6, -5, 60, 70, 4}, {0, 12, 0, 100, 0}, {8, -12, 100, 0, 8}};
+        for (auto& r : rs) {
+            u32 len;
+            const u8* codes = slot(r.pre, &len);
+            kick_job_begin(job, codes, len, r.tune, r.drive, r.tone, r.len, 66150);
+            u32 parts = 0;
+            while (!kick_job_run(job, kbuf, 16384)) ++parts;
+            int peak = 0; double sq = 0;
+            for (u32 i = 0; i < job.out_len; ++i) { if (abs(kbuf[i]) > peak) peak = abs(kbuf[i]); sq += (double)kbuf[i] * kbuf[i]; }
+            printf("  kick %u TUNE %+d DRIVE %u TONE %u LENGTH %u: %u samples (%u ms) in %u parts, peak %d, rms %.0f\n", r.pre, r.tune, r.drive,
+                   r.tone, r.len, job.out_len, job.out_len * 10 / 441, parts + 1, peak, sqrt(sq / (job.out_len + 1)));
+        }
+        u32 len;
+        const u8* codes = slot(6, &len);                  // TERROR as it is
+        kick_job_begin(job, codes, len, 0, 0, 100, 0, 66150);
+        while (!kick_job_run(job, kbuf, 16384)) {}
+        p.kick_pcm = kbuf;
+        p.kick_len = job.out_len;
+        p.kick_level = 80;
+        run(eng, 1);
+        render_frames(bar);
+        static const char* const PN[KICK_PATTERNS] = {"OFF", "4/4", "4/4 PUSH", "BREAK", "2-STEP", "HALF", "8THS", "16THS"};
+        for (u32 pat = 0; pat < (u32)KICK_PATTERNS; ++pat) {
+            p.kick_pattern = pat;
+            set_params(eng, p);
+            u32 starts = 0, was = eng.kick_pos;
+            for (u32 q = 0; q < 2u * 16u * 8u; ++q) {    // 2 bars in 32nds: a kick started where its place went back
+                render_frames(sixteenths(1) / 2);
+                if (eng.kick_pos < was) ++starts;
+                was = eng.kick_pos;
+            }
+            printf("  pattern %-9s %3u kicks in 8 bars\n", PN[pat], starts);
+        }
+        for (u32 duck = 0; duck <= 100; duck += 50) {     // the break's level between the kicks, DUCK 0 / 50 / 100
+            p.kick_pattern = KP_44;
+            p.kick_duck = duck;
+            p.kick_level = 0;                             // (the kick silent: the break alone heard)
+            set_params(eng, p);
+            size_t at = out.size();
+            render_frames(bar * 2);
+            double sq = 0;
+            for (size_t i = at; i < out.size(); ++i) sq += (double)out[i] * out[i];
+            printf("  DUCK %3u: the break's rms %.0f\n", duck, sqrt(sq / (double)(out.size() - at)));
+        }
+        p.kick_pattern = KP_OFF;
+        p.kick_duck = 0;
+        p.kick_level = 80;
+        run(eng, 0);
+        set_params(eng, p);
+        render_frames(bar / 2);
+        ++p.kick_hits;                                    // stopped: the audition
+        set_params(eng, p);
+        size_t at = out.size();
+        render_frames(bar / 2);
+        int peak = 0;
+        for (size_t i = at; i < out.size(); ++i) if (abs(out[i]) > peak) peak = abs(out[i]);
+        printf("  stopped, the audition: peak %d\n", peak);
+        p.kick_pcm = 0;
+        set_params(eng, p);
     } else if (sc == "keyrms") {          // a 1-slice LOOP held, RMS a 16th
         for (u32 k = 0; k < (u32)KEYS; ++k) p.keys[k] = 0;
         set_params(eng, p);
