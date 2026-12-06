@@ -469,10 +469,9 @@ int main(int argc, char** argv) {
         printf("STEP: page %u (STEP %u), pattern %s, step_mode %u\n", ui.page, (u32)PG_STEP, pattern_name(ui.p.pattern), step_mode);
         u32 k0 = ui.p.pattern >= (u32)PAT_MY ? 0u : eng.prog.bits[0][0];
         u32 org = eng.pat_org;
-        key_event(0, 1);                                     // white key 1: the half bar's first step, KICK
-        key_event(0, 0);
+        press(SLOT_KEY[0]);                                  // button 1: the half bar's first step, KICK
         advance(0.05);
-        printf("STEP: white key 1 made %s of %s (slot %u now %s), its K steps %08x (were %08x), the stage's %s %08x, place kept %u\n",
+        printf("STEP: button 1 made %s of %s (slot %u now %s), its K steps %08x (were %08x), the stage's %s %08x, place kept %u\n",
                pattern_name(ui.p.pattern), pattern_name(was), slot + 1, slot < 8u ? pattern_name(ui.slots[slot]) : "-",
                ui.my[0].bits[0][0], k0, pattern_name(eng.p_pattern_built), eng.prog.bits[0][0], eng.pat_org == org);
         press(K_DROP);                                       // the SNARE lane
@@ -505,8 +504,11 @@ int main(int argc, char** argv) {
         turn(3, 20);                                         // the cursor to step 21, its click: on
         click(3);
         press(K_LEFT);                                       // the half bar before: step 13
-        key_event(2, 1);                                     // white key 2: step 10
-        key_event(2, 0);
+        press(SLOT_KEY[1]);                                  // button 2: the half bar's second step
+        key_event(4, 1);                                     // a white key plays as ever on STEP
+        advance(0.05);
+        printf("STEP: white key 3 held: the slice looping %d (step_mode %u)\n", st_key, step_mode);
+        key_event(4, 0);
         advance(0.05);
         printf("STEP: FX %s, %u hits, cursor %u; FX row:", FX_NAME[ui.fxsel], lane_hits(&ui.my[0], 4), ui.cur + 1);
         for (u32 q = 0; q < lane_len(&ui.my[0], 4); ++q) printf(" %02x", ui.my[0].fx[q]);

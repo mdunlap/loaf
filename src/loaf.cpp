@@ -120,7 +120,7 @@ static volatile u32 white_held, focus_white;              // the white keys held
 static volatile u32 key_turned[KEYS * 4];                 // the held white key's knobs' detents, by slice and knob
 static volatile u32 key_resets;                           // SEL with a white key held: its loop back to the defaults
 static volatile u32 shr_down, shr_turned[4];              // SEL + RND held (SHR): K1-K4 SHRED's settings
-static volatile u32 step_mode, step_keys[8];              // SEQ › STEP on show: white keys 1-8 its half bar's steps
+static volatile u32 step_mode, step_keys[8];              // SEQ › STEP on show: the 1-8 buttons its half bar's steps
 static u32 frames_seen;                                   // (the frame function's count)
 static volatile u32 kick_kill;                            // KIL (SEL + REV): the kicks quiet
 static u8 white_slice_of[24] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -217,10 +217,6 @@ extern "C" int loaf_key(const Op1fKey* e) {
             pad_mask &= ~bit;
         }
         op1f_unmask(was);
-        return 1;
-    }
-    if (step_mode && (down || white_slice_of[e->key] == 0xffu)) {   // SEQ › STEP: white keys 1-8 its steps, 9-14 none
-        if (down && m < 8u) step_keys[m] = step_keys[m] + 1u;           // (a key held from before still lets go)
         return 1;
     }
     // shift (SEL) + a white key: slices 15 and on (the white keys hold 14; LOAF BREAKER's breaks have 16)
@@ -499,7 +495,7 @@ extern "C" int loaf_input(const Op1fInput* e) {
     // keys 13 to 53 may come on the audio thread: words only, here as everywhere in this function
     for (u32 i = 0; i < (u32)SLOTS; ++i)
         if (k == SLOT_KEY[i]) {                           // BRK SEQ's patterns: SEL keeps the one playing there
-            if (down) bump(sel ? &slot_keep[i] : &slot_go[i]);
+            if (down) bump(sel ? &slot_keep[i] : step_mode ? &step_keys[i] : &slot_go[i]);   // (STEP: its steps)
             return 1;
         }
     switch (k) {
@@ -1021,7 +1017,8 @@ static u32 step_break(i32 d) {                            // the break d places 
 // LOAF BREAKER's BRK SEQ editor (its BP1-BP16, here MY 1-16). A lane (K S H L, the FX row) picked with lift / drop;
 // K1 TEMPLATE: the same lane of a built-in pattern, K2 HITS: that many spread evenly (its click: none), K3 SHIFT: the
 // lane a 16th later or earlier, K4 the cursor's STEP (its click: on / off); with SEL LENGTH, RATE, the FX row's
-// effect, VARY. White keys 1-8 the half bar the cursor is in, the arrows the half bar before / after. An edit of a
+// effect, VARY. The 1-8 buttons the half bar the cursor is in, the arrows the half bar before / after (the white keys
+// play as ever; SEL + 1-8 still keeps the pattern in a slot). An edit of a
 // pattern not one's own makes it MY n first (the first holding no steps), in at once and kept in the slot picked last
 enum { LANE_FX = 4, LANES = 5, FX_KINDS = 18, LLENS = 18 };
 static const char* const LANE_NAME[LANES] = {"KICK", "SNARE", "HAT", "LOOP", "FX"};
@@ -1368,7 +1365,7 @@ static void knobs(u32 ms) {
         else if (id == P_CURSOR) step_toggle(ui.cur);     // STEP: the cursor's step on / off
         else if (id == P_HITS) step_turn(P_HITS, -64);    // STEP: the lane empty
     }
-    for (u32 k = 0; k < 8u; ++k) {                        // STEP: white keys 1-8, the half bar's steps
+    for (u32 k = 0; k < 8u; ++k) {                        // STEP: the 1-8 buttons, the half bar's steps
         u32 n = counted(&step_keys[k], &ui.seen_step_keys[k]);
         if (!n || ui.page != PG_STEP) continue;
         u32 s = step_window(lane_len(step_shown(), ui.lane)) + k;
@@ -1827,7 +1824,7 @@ static void paint_step(void* c) {
     } else at = put(ui.text, put(ui.text, 0, pattern_name(p)), ": MY 1-16 FULL");
     (void)at;
     text_at(c, WAVE_X, WAVE_Y + 64, ui.text, col, 1);
-    at = put_int(ui.text, put(ui.text, 0, "KEYS 1-8: STEPS "), (i32)w0 + 1);
+    at = put_int(ui.text, put(ui.text, 0, "BUTTONS 1-8: STEPS "), (i32)w0 + 1);
     at = put_int(ui.text, put(ui.text, at, "-"), (i32)(w0 + 8u < n ? w0 + 8u : n));
     at = put_int(ui.text, put(ui.text, at, " OF "), (i32)n);
     (void)at;
@@ -1848,7 +1845,7 @@ static void paint_help(void* c) {
         "SEL+BLACK  CHS KBR BTM KIL FRZ HLF BSQ GAT SHR FLT",
         "HOLD A KEY + K1-K4: ITS SETTINGS (WHITE: ITS LOOP)",
         "SEL+WHITE 1 2  SLICES 15 16      HELP: CLOSE",
-        "STEP  LIFT/DROP LANE  WHITE 1-8 STEPS  < > HALF BAR",
+        "STEP  LIFT/DROP LANE  1-8 STEPS  < > HALF BAR",
     };
     op1f_paint_box(c, 0, 0, 480, 224, BLACK);
     for (u32 i = 0; i < 12u; ++i) text_at(c, 10, 6 + (i32)i * 19, L[i], i ? LIGHT : RED, i ? 1 : 2);

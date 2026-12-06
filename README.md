@@ -12,7 +12,7 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` (version 10) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
+| `out/loaf.pack` (version 11) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
 | `out/loaf breaks 2.pack`, `3`, `4` (version 2) | The other 71 breaks of LOAF BREAKER's library, 23–24 each | `loaf.pack` |
 | `out/loaf kicks.pack` (version 1) | LOAF BREAKER's eleven built-in kicks (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), 340 KB | `loaf.pack` |
 
@@ -71,9 +71,9 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
   HITS** spreads that many hits evenly over the lane (its click empties the lane), **K3 SHIFT** moves the lane a 16th
   later or earlier, **K4 STEP** is a cursor (its click puts the step under it on / off). With SEL: **LENGTH** (1–15,
   16, 32, 64 steps; longer repeats the lane), **RATE** (1/16 … 1/8 X3), **FX** (the effect the FX row's steps get:
-  REVERSE, the rolls, RISE, RUSH, DIVE, OCT DOWN / UP, CUT, REST, STOP), **VARY**. **White keys 1–8** put the 8 steps
-  of the half bar the cursor is in on / off (marked over the lane); **← / →** go to the half bar before / after;
-  white keys 9–14 do nothing here. The first edit of a pattern that isn't your own copies it into the first empty
+  REVERSE, the rolls, RISE, RUSH, DIVE, OCT DOWN / UP, CUT, REST, STOP), **VARY**. **The 1–8 buttons** put the 8
+  steps of the half bar the cursor is in on / off (marked over the lane; here they don't pick patterns, and SEL + 1–8
+  still keeps one in a slot); **← / →** go to the half bar before / after; the white keys play the slices as ever. The first edit of a pattern that isn't your own copies it into the first empty
   **MY 1–16** (it goes on at once, in the same place, and into the slot picked last); after that the edits are that
   pattern's. MY 1–16 are saved, on the PATTERN knob after the schemes and in the slots like any other pattern.
 - **SHRED** (T1 a third time: HOME › SHRED) plays a breakcore move over the break: **MOVE** (SNARE RUSH, DRILL BURST,
@@ -116,7 +116,7 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
 | T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, the 8 slots, BREAK TIME; T2 again: STEP, the pattern's lanes to edit |
 | T3 | EDIT | SOUNDS › KICK: the kick; T3 again: SOUNDS › BREAK: pitch, gate, level |
 | T4 | LFO | MIX: level, filter, its resonance |
-| 1–8 | BRK SEQ's patterns | Slots: BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE, AMEN CUT to start; a pattern comes in at the next bar |
+| 1–8 | BRK SEQ's patterns | Slots: BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE, AMEN CUT to start; a pattern comes in at the next bar. On STEP: the half bar's 8 steps |
 | lift / drop | ALGORITHM | The break before / after (by tempo; at the next bar); on STEP: the lane above / below |
 | scissors | CHS | CHAOS off / on |
 | help | SEL tapped | The shortcuts card (help again: back) |
@@ -164,7 +164,10 @@ begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
 
-Version 10 (this one): SEQ › STEP and MY 1–16. On the host the glue test opens STEP, makes HALFTIME MY 1 with a
+Version 11 (this one): on STEP the 1–8 buttons are the half bar's steps (the white keys play the slices again);
+the glue test toggles steps with buttons 1 and 2 and holds a white key on STEP, which loops its slice.
+
+Version 10: SEQ › STEP and MY 1–16. On the host the glue test opens STEP, makes HALFTIME MY 1 with a
 white key (the slot keeps MY 1, the stage takes it at once without losing its place), fills the snare from TWO STEP's,
 shifts it 3, sets the hat to 64 then 16 steps and 5 even hits, puts ROLL 1/16 on the FX row's quarters and ROLL 1/32
 on two steps by cursor click and white key; the stage's lanes equal the page's after each edit. The settings file
