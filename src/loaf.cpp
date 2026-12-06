@@ -561,7 +561,7 @@ static struct {
     char text[40];
 } ui;
 
-enum { WAVE_X = 8, WAVE_Y = 40, WAVE_W = 464, WAVE_H = 88 };
+enum { WAVE_X = 8, WAVE_Y = 40, WAVE_W = 464, WAVE_H = 80 };
 // the break's picture, WAVE_W x WAVE_H pixels behind the cache in the working memory: drawn in one call (op1f_paint_block),
 // its black pixels left out so that the slices' colours show under it
 static unsigned short* wave_px() { return (unsigned short*)(ui.memory + (u32)CACHE * (u32)LOAF_PLACE_BYTES); }
@@ -578,6 +578,10 @@ static const unsigned DARKER = OP1F_COLOUR(0x1c, 0x1f, 0x22);
 static const unsigned AMBER = OP1F_COLOUR(0xf0, 0xa0, 0x30);
 static const unsigned SKY = OP1F_COLOUR(0x6f, 0xa8, 0xdc);
 static const unsigned MID = OP1F_COLOUR(0x6a, 0x70, 0x76);
+static const unsigned MANILA = OP1F_COLOUR(0xd9, 0xc0, 0x8c);        // the knobs' folder
+static const unsigned MANILA_BACK = OP1F_COLOUR(0x86, 0x77, 0x57);   // a tab behind it, of the same T key
+static const unsigned TAB_OFF = OP1F_COLOUR(0x26, 0x29, 0x2c);       // another T key's tab
+static const unsigned CHIP_OFF = OP1F_COLOUR(0x8a, 0x8f, 0x94);
 
 static const char* const PAD_NAME[PADS] = {"R8", "R16", "R32", "REV", "FRZ", "HLF", "VNL", "GAT", "RND", "FLT"};
 
@@ -1312,11 +1316,11 @@ static unsigned role_colour(u32 r) {
 }
 
 static void card(void* c, int x, const char* name, const char* value, unsigned colour, u32 lit) {
-    op1f_paint_box(c, x, 186, 112, 36, lit ? colour : DARKER);
-    op1f_paint_box(c, x, 186, 112, 2, colour);
-    text_mid(c, x + 56, 191, name, lit ? BLACK : colour, 1);
+    op1f_paint_box(c, x, 189, 112, 32, lit ? colour : DARKER);
+    op1f_paint_box(c, x, 189, 112, 2, colour);
+    text_mid(c, x + 56, 192, name, lit ? BLACK : colour, 1);
     int scale = text_w(value, 2) <= 108 ? 2 : 1;          // a long value in the small letters
-    text_mid(c, x + 56, scale == 2 ? 203 : 207, value, lit ? BLACK : WHITE, scale);
+    text_mid(c, x + 56, scale == 2 ? 203 : 206, value, lit ? BLACK : WHITE, scale);
 }
 
 static void param_text(u32 id, char* out) {
@@ -1434,8 +1438,8 @@ static void paint_lanes(void* c) {
         text_mid(c, 240, WAVE_Y + 34, "1-8 OR THE OCHRE KNOB PICK A PATTERN", GREY, 1);
     } else {
         for (u32 l = 0; l < 5u; ++l) {
-            i32 y = WAVE_Y + (i32)l * 14;
-            text_at(c, 0, y + 3, LN[l], LC[l], 1);
+            i32 y = WAVE_Y + (i32)l * 12;
+            text_at(c, 0, y + 2, LN[l], LC[l], 1);
             for (u32 st = 0; st < n; ++st) {
                 u32 on;
                 if (l < 4u) {
@@ -1448,7 +1452,7 @@ static void paint_lanes(void* c) {
                     on = g->fx[s2] != 0;
                 }
                 i32 x = WAVE_X + 6 + (i32)(st * w);
-                op1f_paint_box(c, x, y, (i32)w - 1, 12, on ? LC[l] : ((st & 3u) ? DARKER : DARK));
+                op1f_paint_box(c, x, y, (i32)w - 1, 10, on ? LC[l] : ((st & 3u) ? DARKER : DARK));
             }
         }
         if (st_running && eng.steps_total) {              // where BRK SEQ is: its own 16th (half time: every other)
@@ -1460,14 +1464,53 @@ static void paint_lanes(void* c) {
     for (u32 i = 0; i < (u32)SLOTS; ++i) {                // the slots 1-8
         i32 x = WAVE_X + (i32)i * 58;
         u32 lit = ui.slot_now == i && ui.p.pattern == ui.slots[i];
-        op1f_paint_box(c, x, WAVE_Y + 72, 56, 16, lit ? OCHRE : DARKER);
+        op1f_paint_box(c, x, WAVE_Y + 64, 56, 16, lit ? OCHRE : DARKER);
         char t[16];
         u32 at = put_int(t, 0, (i32)i + 1);
         at = put(t, at, " ");
         const char* nm = pattern_name(ui.slots[i]);
         for (u32 q = 0; nm[q] && q < 6u; ++q) t[at++] = nm[q];
         t[at] = 0;
-        text_at(c, x + 3, WAVE_Y + 77, t, lit ? BLACK : LIGHT, 1);
+        text_at(c, x + 3, WAVE_Y + 69, t, lit ? BLACK : LIGHT, 1);
+    }
+}
+
+// the knobs' folder: its tabs are every page under the T key that reaches it, the page on show in front joined to the
+// folder, the same T key's other pages just behind, the other T keys' dark; a held key's, pad's or SHR's knobs are in
+// an amber folder of their own, its one tab their name
+static const char* const TAB_NAME[PAGES] = {"PERFORM", "CHAOS", "SHRED", "BRK SEQ", "KICK", "BREAK", "MIX"};
+static const u8 PAGE_T[PAGES] = {0, 0, 0, 1, 2, 2, 3};
+static const char* const T_NAME[4] = {"T1", "T2", "T3", "T4"};
+
+static void tab(void* c, int x, int w, u32 front, const char* t, unsigned bg, unsigned ink) {
+    int y = front ? 172 : 175;                            // (the front tab a little taller, its corners cut)
+    op1f_paint_box(c, x + 2, y, w - 4, 1, bg);
+    op1f_paint_box(c, x + 1, y + 1, w - 2, 1, bg);
+    op1f_paint_box(c, x, y + 2, w, 184 - y, bg);
+    text_at(c, x + 6, front ? 176 : 177, t, ink, 1);
+}
+
+static void paint_folder(void* c, const char* held) {
+    op1f_paint_box(c, 0, 170, 480, 16, BLACK);
+    op1f_paint_box(c, 0, 186, 480, 38, held ? AMBER : MANILA);
+    if (held) {
+        tab(c, 4, text_w(held, 1) + 12, 1, held, AMBER, BLACK);
+        return;
+    }
+    u32 g = PAGE_T[ui.page];
+    int x = 4;
+    for (u32 t = 0; t < 4u; ++t) {
+        text_at(c, x, 177, T_NAME[t], t == g ? MANILA : CHIP_OFF, 1);
+        x += text_w(T_NAME[t], 1) + 4;
+        for (u32 p = 0; p < (u32)PAGES; ++p) {
+            if (PAGE_T[p] != t) continue;
+            int w = text_w(TAB_NAME[p], 1) + 12;
+            if (p == ui.page) tab(c, x, w, 1, TAB_NAME[p], MANILA, BLACK);
+            else if (t == g) tab(c, x, w, 0, TAB_NAME[p], MANILA_BACK, BLACK);
+            else tab(c, x, w, 0, TAB_NAME[p], TAB_OFF, GREY);
+            x += w + 2;
+        }
+        x += 6;
     }
 }
 
@@ -1591,15 +1634,15 @@ static void paint(void* c, u32 shift) {
             u32 sl = SEL_LAYER[k];
             u32 lit = sl == SL_LATCH ? la : sl == SL_KBR ? kill_latch : sl == SL_BTM ? ui.p.half : sl == SL_BSQ ? ui.p.pattern != 0
                       : sl == SL_SHR ? st_moving : sl == SL_KIL ? kick_kill : ui.p.chaos != 0;
-            op1f_paint_box(c, x, 134, 44, 18, lit ? SKY : DARK);
-            text_mid(c, x + 22, 140, SEL_NAME[k], lit ? BLACK : WHITE, 1);
+            op1f_paint_box(c, x, 124, 44, 18, lit ? SKY : DARK);
+            text_mid(c, x + 22, 130, SEL_NAME[k], lit ? BLACK : WHITE, 1);
         } else {
-            op1f_paint_box(c, x, 134, 44, 18, on ? col : la ? DARK : DARKER);
-            if (la && !on) op1f_paint_box(c, x, 150, 44, 2, col);
-            text_mid(c, x + 22, 140, PAD_NAME[k], on ? BLACK : la ? col : GREY, 1);
+            op1f_paint_box(c, x, 124, 44, 18, on ? col : la ? DARK : DARKER);
+            if (la && !on) op1f_paint_box(c, x, 140, 44, 2, col);
+            text_mid(c, x + 22, 130, PAD_NAME[k], on ? BLACK : la ? col : GREY, 1);
         }
     }
-    if (kill_latch && !shift) text_at(c, 440, 124, "KILL", RED, 1);
+    if (kill_latch && !shift) text_at(c, 440, WAVE_Y + WAVE_H - 4, "KILL", RED, 1);
     // the white keys: the slice each plays (with SEL, the first two: slices 15 and 16)
     u32 n = b->nslices;
     for (u32 w = 0; w < 14u; ++w) {
@@ -1608,19 +1651,18 @@ static void paint(void* c, u32 shift) {
         while (s2 >= n) s2 -= n;
         u32 lit = (i32)s2 == st_slice || (i32)s2 == st_key;
         u32 dim = shift && w >= 2u;
-        op1f_paint_box(c, x, 156, 30, 24, lit ? LIGHT : dim ? DARKER : DARK);
+        op1f_paint_box(c, x, 145, 30, 24, lit ? LIGHT : dim ? DARKER : DARK);
         put_int(ui.text, 0, (i32)s2 + 1);
-        text_mid(c, x + 15, 161, ui.text, lit ? BLACK : dim ? MID : WHITE, 2);
-        if (s2 < (u32)KEYS && keysets[keys_break()][s2]) op1f_paint_box(c, x + 24, 158, 4, 4, AMBER);   // a loop of its own
+        text_mid(c, x + 15, 150, ui.text, lit ? BLACK : dim ? MID : WHITE, 2);
+        if (s2 < (u32)KEYS && keysets[keys_break()][s2]) op1f_paint_box(c, x + 24, 147, 4, 4, AMBER);   // a loop of its own
     }
     // the knobs: a held white key's (its loop), a held pad's (LOAF BREAKER: K1-K4 tune the key held), SHR's, else the
     // page's (with SEL, their second set)
     u32 wf = white_focus;
     if (focus_white && wf < (u32)KEYS && ((white_held >> wf) & 1u)) {
         u32 w = keysets[keys_break()][wf];
-        op1f_paint_box(c, 0, 176, 480, 9, BLACK);
         at = put_int(ui.text, put(ui.text, 0, "KEY "), (i32)wf + 1);
-        text_at(c, 8, 177, ui.text, AMBER, 1);
+        paint_folder(c, ui.text);
         for (u32 k = 0; k < 4u; ++k) {
             if (k == 0) {                                 // LENGTH, as music for this break
                 u32 len = ks_len(w), q8 = b ? (u32)muldiv(KEY_SL_Q8[len], b->bars * 16u, b->nslices ? b->nslices : 16u) : 0u;
@@ -1644,8 +1686,7 @@ static void paint(void* c, u32 shift) {
         return;
     }
     if (shr_down) {
-        op1f_paint_box(c, 0, 176, 480, 9, BLACK);
-        text_at(c, 8, 177, "SHRED", AMBER, 1);
+        paint_folder(c, "SHRED");
         for (u32 k = 0; k < 4u; ++k) {
             u32 id = PAGE_KNOBS[PG_SHRED][0][k];
             param_text(id, ui.text);
@@ -1655,8 +1696,7 @@ static void paint(void* c, u32 shift) {
     }
     u32 fp = pad_focus;
     if (fp < (u32)PADS && ((pad_mask >> fp) & 1u)) {
-        op1f_paint_box(c, 0, 176, 480, 9, BLACK);
-        text_at(c, 8, 177, PAD_TITLE[fp], AMBER, 1);
+        paint_folder(c, PAD_TITLE[fp]);
         for (u32 k = 0; k < 4u; ++k) {
             u32 id = PAD_KNOBS[fp][k];
             if (id == P_NONE) continue;
@@ -1667,6 +1707,7 @@ static void paint(void* c, u32 shift) {
         }
         return;
     }
+    paint_folder(c, 0);
     for (u32 k = 0; k < 4u; ++k) {
         u32 id = PAGE_KNOBS[ui.page][shift ? 1 : 0][k];
         if (id == P_NONE) continue;

@@ -12,7 +12,7 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` (version 8) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
+| `out/loaf.pack` (version 9) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
 | `out/loaf breaks 2.pack`, `3`, `4` (version 2) | The other 71 breaks of LOAF BREAKER's library, 23–24 each | `loaf.pack` |
 | `out/loaf kicks.pack` (version 1) | LOAF BREAKER's eleven built-in kicks (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), 340 KB | `loaf.pack` |
 
@@ -151,7 +151,13 @@ begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
 
-Version 8 (this one): the kick. The eleven kicks rendered by LOAF BREAKER's own DSP (checked by numbers, not by ear:
+Version 9 (this one): the page's four knob cards sit in a manila folder whose tabs are all seven pages under the
+T key that reaches them (T1 PERFORM CHAOS SHRED, T2 BRK SEQ, T3 KICK BREAK, T4 MIX); the page on show is the front
+tab, its T key's other pages just behind. A held white key, pad or SHR puts its knobs in an amber folder with its
+name on the tab. The break's picture is 8 pixels shorter to make room. Only the drawing changed: the glue test's
+pictures and its run (with the address and undefined-behaviour checks) are otherwise as version 8's.
+
+Version 8: the kick. The eleven kicks rendered by LOAF BREAKER's own DSP (checked by numbers, not by ear:
 lengths, peaks, SNR); on the host each rendered again with TUNE, DRIVE, TONE and LENGTH in parts, each PATTERN
 counted over 8 bars (4/4: 4 a bar, 4/4 PUSH 5, 2-STEP and HALF 2, 8THS 8, 16THS 16), DUCK lowering the break, the
 audition stopped; with the kick off the engine is bit for bit version 7's (45 runs). The glue test opens EDIT ›
