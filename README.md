@@ -151,7 +151,7 @@ begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
 
-Version 8 (this one): the kick. The eleven kicks rendered by LOAF BREAKER's own DSP (checked by ear-free numbers:
+Version 8 (this one): the kick. The eleven kicks rendered by LOAF BREAKER's own DSP (checked by numbers, not by ear:
 lengths, peaks, SNR); on the host each rendered again with TUNE, DRIVE, TONE and LENGTH in parts, each PATTERN
 counted over 8 bars (4/4: 4 a bar, 4/4 PUSH 5, 2-STEP and HALF 2, 8THS 8, 16THS 16), DUCK lowering the break, the
 audition stopped; with the kick off the engine is bit for bit version 7's (45 runs). The glue test opens EDIT ›
