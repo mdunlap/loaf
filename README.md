@@ -8,6 +8,8 @@ the break comes out of the drum, so you can record it to tape like anything else
 
 This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-field or Teenage Engineering.
 
+**How to play it: [the manual](manual.md)**, with the screens. What each version brought: [changes.json](changes.json).
+
 ## The files
 
 | File | What | Needs |
@@ -257,4 +259,4 @@ The engine is a port of LOAF BREAKER's `app/dsp/brk.c` (FLEXOR, on CHOPPAH by La
 under the MPL-2.0. Its BRK SEQ presets and SHRED schemes are LOAF BREAKER's tables, copied by
 `tools/extract_tables.py`. The breaks are LOAF BREAKER's library: Cyberworm's Amens are royalty free, but the
 records and FLEXOR's breaks are commercial recordings whose rights belong to their labels and artists (see
-LOAF BREAKER's `breaks/README.md`). These packs are built for your own unit; think twice before publishing them.
+LOAF BREAKER's `breaks/README.md`).

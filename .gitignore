@@ -1,4 +1,6 @@
+.DS_Store
 build/
-out/
+out/*
+!out/*.pack
 src/loaf_config.h
 __pycache__/
