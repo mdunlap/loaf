@@ -193,6 +193,82 @@ int main(int argc, char** argv) {
         render_frames(bar + bar / 3);
         set_break(eng, &breaks[(bi + 7) % breaks.size()]);
         render_frames(bar * 2);
+    } else if (sc == "shred") {           // each move fired by its key, then EVERY 1 BAR, LENGTH and WHERE
+        run(eng, 1);
+        render_frames(bar);
+        static const char* const MN[MOVES] = {"SNARE RUSH", "DRILL BURST", "REVERSE", "TAPE STOP", "SLICE LOOP", "7/8 BAR",
+                                              "PITCH DIVE", "GATE CHOP"};
+        for (u32 m = 1; m <= (u32)MOVES; ++m) {
+            p.shred = shred_pack(m, 0, 0, 0);
+            ++p.shred_fire;
+            set_params(eng, p);
+            u32 moving = 0;
+            for (u32 q = 0; q < 2u * 16u; ++q) {
+                render_frames(sixteenths(1));
+                Status st;
+                status(eng, &st);
+                moving += st.moving;
+            }
+            printf("  move %u %-12s fired by key: %u 16ths of it in 2 bars\n", m, MN[m - 1], moving);
+        }
+        struct { u32 ev, lc, wh; const char* name; } cases[] = {{1, 0, 0, "EVERY 1 BAR"}, {2, 3, 0, "EVERY 2 BARS, 1 BAR long"},
+                                                                {1, 1, 1, "EVERY 1 BAR, 1/4 BAR, BAR START"}, {6, 0, 0, "RANDOM"}};
+        for (auto& c : cases) {
+            p.shred = shred_pack(1, c.ev, c.lc, c.wh);
+            set_params(eng, p);
+            u32 moving = 0;
+            for (u32 q = 0; q < 8u * 16u; ++q) {
+                render_frames(sixteenths(1));
+                Status st;
+                status(eng, &st);
+                moving += st.moving;
+            }
+            printf("  SNARE RUSH %-32s %u 16ths of 128\n", c.name, moving);
+        }
+        p.shred = 0;
+        set_params(eng, p);
+        render_frames(bar);
+    } else if (sc == "keyrms") {          // a 1-slice LOOP held, RMS a 16th
+        for (u32 k = 0; k < (u32)KEYS; ++k) p.keys[k] = 0;
+        set_params(eng, p);
+        render_frames(bar / 4);
+        key(eng, 5, 1);
+        printf("  rms a 16th:");
+        for (int q = 0; q < 16; ++q) {
+            size_t at = out.size();
+            render_frames(sixteenths(1));
+            double sq = 0;
+            for (size_t i = at; i < out.size(); ++i) sq += (double)out[i] * out[i];
+            printf(" %.0f", sqrt(sq / (double)(out.size() - at)));
+        }
+        printf("\n");
+        key(eng, 5, 0);
+    } else if (sc == "keyloops") {        // a key held in each MODE, at LENGTHs, PITCH and DECAY
+        struct { u32 len; i32 pitch; u32 mode, decay; const char* name; } cases[] = {
+            {3, 0, KEY_LOOP, 0, "1 slice LOOP"}, {0, 0, KEY_LOOP, 0, "1/8 slice LOOP"}, {5, 0, KEY_PINGPONG, 0, "4 slices PING-PONG"},
+            {4, 0, KEY_REVERSE, 0, "2 slices REVERSE"}, {3, 0, KEY_ONESHOT, 0, "1 slice ONE SHOT"}, {10, 7, KEY_LOOP, 0, "3/32 +7"},
+            {3, 0, KEY_LOOP, 3, "1 slice DECAY 47 ms"}, {6, -5, KEY_LOOP, 12, "8 slices -5 DECAY 773 ms"}};
+        for (int playing = 0; playing < 2; ++playing) {
+            run(eng, playing);
+            render_frames(bar / 4);
+            for (auto& c : cases) {
+                for (u32 k = 0; k < (u32)KEYS; ++k) p.keys[k] = 0;
+                p.keys[5] = ks_pack(c.len, c.pitch, c.mode, c.decay);
+                set_params(eng, p);
+                size_t at = out.size();
+                key(eng, 5, 1);
+                render_frames(bar / 2);
+                double sq0 = 0, sq1 = 0;
+                size_t mid = at + (out.size() - at) / 2;
+                for (size_t i = at; i < out.size(); ++i) (i < mid ? sq0 : sq1) += (double)out[i] * out[i];
+                key(eng, 5, 0);
+                render_frames(bar / 4);
+                printf("  %s %-26s rms first half %6.0f, second %6.0f\n", playing ? "playing" : "stopped", c.name,
+                       sqrt(sq0 / (double)(mid - at + 1)), sqrt(sq1 / (double)(out.size() - mid + 1)));
+            }
+        }
+        for (u32 k = 0; k < (u32)KEYS; ++k) p.keys[k] = 0;
+        set_params(eng, p);
     } else if (sc == "padset") {          // the held pads' settings at their ends (LOAF BREAKER's padset)
         auto with = [&](int idx, i32 v) { p.ps[idx] = v; set_params(eng, p); };
         auto section = [&](const char* name, u32 mask, u32 frames) {

@@ -44,7 +44,17 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
 - **The loop** runs while the tape plays (from its first 16th when the tape starts), follows a MIDI clock, or runs on
   its own: **PLAY** on LOAF's page.
 - **White keys** play slices 1–14; **SEL (shift) + the first two white keys** play slices 15 and 16. While the loop
-  runs a key comes in on the next 16th, held its slice loops, let go the break carries on; stopped, a key plays at once.
+  runs a key comes in on the next 16th, held it loops, let go the break carries on; stopped, a key plays at once.
+- **Hold a white key and turn K1–K4** to set its loop, as on LOAF BREAKER, for that key and the break playing (each
+  break keeps its own keys; a key with a loop of its own has a dot): **LENGTH** (1/8 of a slice … 16 slices, with the
+  jungle chops 3/32, 3/16, 3/8; shown as music: 1/64 … 2 BARS), **PITCH** (−12 … +12), **MODE** (LOOP, PING-PONG,
+  REVERSE, ONE SHOT), **DECAY** (each repeat fading to −40 dB in 25 ms … 2 s). **SEL** while the key is held puts it
+  back (one slice, no pitch, LOOP, no decay). With two keys held the last one pressed has the knobs.
+- **SHRED** (T1 a third time: HOME › SHRED) plays a breakcore move over the break: **MOVE** (SNARE RUSH, DRILL BURST,
+  REVERSE, TAPE STOP, SLICE LOOP, 7/8 BAR, PITCH DIVE, GATE CHOP), **EVERY** (OFF, BY KEY, every 1/2/4/8/16 bars,
+  RANDOM), **LENGTH** (AUTO, 1/4, 1/2, 1 BAR), **WHERE** (BAR END, BAR START, NEXT BEAT). **SEL + RND** is LOAF
+  BREAKER's SHR key: the move at the end of this bar (or the next); held, K1–K4 are SHRED's four settings from any
+  page. The page's second line says SHRED while a move plays. (RND's own latch is its held K4.)
 - **Black keys** are CHOPPAH's pads, as on LOAF BREAKER: **R8 R16 R32** (rolls), **REV**, **FRZ**, **HLF**, **VNL**
   (vinyl stop), **GAT**, **RND**, **FLT** (filter throw). With **SEL (shift)** held they are a second layer: **CHS**
   (CHAOS off / on), **KBR** (kill the break, on / off), **BTM** (BREAK TIME: NORMAL / HALF), **BSQ** (BRK SEQ off /
@@ -76,7 +86,7 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
 | STOP | – | Stops the loop, and the tape |
 | shift | SEL | SEL + a knob: the page's second knobs; SEL + a black key: the SEL layer; SEL + 1–8: keep the pattern playing in that slot |
 | ← / → (octave keys) | OCT− / OCT+ | The break's PITCH a semitone down / up; both together: back to 0 (0 at every start, as on LOAF BREAKER) |
-| T1 | HOME | PERFORM; T1 again: CHAOS |
+| T1 | HOME | PERFORM; T1 again: CHAOS, again: SHRED |
 | T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, the 8 slots, BREAK TIME |
 | T3 | EDIT | SOUNDS › BREAK: pitch, gate, level |
 | T4 | LFO | MIX: level, filter, its resonance |
@@ -92,6 +102,7 @@ The knobs, by page (with SEL: the second line):
 | HOME › PERFORM | BREAK | PATTERN | CHAOS | BRK FLT |
 |  | PITCH | GATE | ROLLS | LEVEL |
 | HOME › CHAOS | CHAOS | ROLLS | SEED | PATTERN |
+| HOME › SHRED | MOVE | EVERY | LENGTH | WHERE |
 | SEQ › BRK SEQ | PATTERN | BREAK TIME | CHAOS | BRK FLT |
 | EDIT › BREAK | PITCH | GATE | LEVEL | BREAK |
 | LFO › MIX | LEVEL | BRK FLT | RESO | BREAK TIME |
@@ -122,6 +133,13 @@ stages, before `loaf` by name, take the 174,000 cycles; the log names them). The
 begin with `loaf:`, `stage:`, `memory:` and `seq:`.
 
 ## What was tested
+
+Version 7 (this one): the white keys' loops and SHRED's moves. On the host each move fired by its key plays its own
+length (4 to 16 16ths), EVERY / LENGTH / WHERE as LOAF BREAKER's (`shred` scenario); a key held in each MODE, LENGTH,
+PITCH and DECAY, playing and stopped (`keyloops`); every scenario under the address and undefined-behaviour sanitizers.
+The glue test holds white keys and turns their knobs (two held: the last pressed has them; SEL puts the key back),
+opens SHRED, fires SHR, and reads back the settings file (version 4: SHRED, and each break's keys by name; versions 2
+and 3 still read).
 
 Version 6 (this one): version 5's cheaper stage, and the held pads' knobs. On the host every setting was played at its
 ends on three breaks (the `padset` scenario), the filter's stability checked at every cutoff and resonance (its

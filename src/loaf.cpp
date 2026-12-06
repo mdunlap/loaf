@@ -54,19 +54,23 @@ enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
 enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 32, BLOCK_LEVEL_6 = 36 };
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
 enum { EV_KEY = 1, EV_BREAK = 2, EV_RUN = 3 };
-enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 3, FILE_WORDS = 48, SLOTS = 8, FILE_PS = 20 };
-static_assert(FILE_PS + PS_N <= FILE_WORDS, "the pads' settings fit the file");
+// the settings file: version 2's 24 words, the pads' settings from word 20 (version 3), SHRED in word 44 and from word
+// 48 the white keys' loops of the breaks that have some, a record each: the name (3 words), 16 keys (version 4)
+enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 4, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KEYS = 48,
+       KEY_RECORD = 3 + 16, KEY_RECORDS = 40, FILE_WORDS = FILE_KEYS + 1 + KEY_RECORDS * KEY_RECORD };
+static_assert(FILE_PS + PS_N <= FILE_SHRED, "the pads' settings fit the file");
 enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
 // the unit's keys as the firmware numbers them (the base's header: 0 help, 6-9 T1-T4, 54-57 the knobs' clicks; the
 // others as the XYZ pack takes them on its page: 10 lift, 11 drop, 12 scissors, 33 REC, 34 PLAY, 35 STOP, 36 / 37 the
 // octave keys, 38 shift, the sound slots 1-8 below)
-enum { K_HELP = 0, K_T1 = 6, K_T2 = 7, K_T3 = 8, K_T4 = 9, K_LIFT = 10, K_DROP = 11, K_CUT = 12, K_REC = 33, K_PLAY = 34,
+enum { K_SHIFT = 38, K_HELP = 0, K_T1 = 6, K_T2 = 7, K_T3 = 8, K_T4 = 9, K_LIFT = 10, K_DROP = 11, K_CUT = 12, K_REC = 33, K_PLAY = 34,
        K_STOP = 35, K_LEFT = 36, K_RIGHT = 37 };
 // the pages, as LOAF BREAKER's domains: T1 HOME (PERFORM, then CHAOS), T2 SEQ (BRK SEQ), T3 EDIT (the break), T4 LFO (MIX)
-enum { PG_PERFORM, PG_CHAOS, PG_BRKSEQ, PG_BREAK, PG_MIX, PAGES };
+enum { PG_PERFORM, PG_CHAOS, PG_SHRED, PG_BRKSEQ, PG_BREAK, PG_MIX, PAGES };
 // the SEL layer of the black keys (shift held): LOAF BREAKER's CHS, KBR, BTM, BSQ and the pads' LATCHes
-enum { SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_BSQ };
-static const u8 SEL_LAYER[10] = {SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_LATCH, SL_LATCH, SL_BSQ, SL_LATCH, SL_LATCH, SL_LATCH};
+enum { SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_BSQ, SL_SHR };
+// (RND's own LATCH is its held K4: SEL + RND is SHR, SHRED's move, as LOAF BREAKER's black key SHR)
+static const u8 SEL_LAYER[10] = {SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_LATCH, SL_LATCH, SL_BSQ, SL_LATCH, SL_SHR, SL_LATCH};
 static const u8 SLOT_KEY[SLOTS] = {45, 46, 47, 16, 17, 18, 19, 20};
 static const u8 SLOT_FIRST[SLOTS] = {PAT_BREAK, PAT_PRE + 0, PAT_PRE + 2, PAT_PRE + 1, PAT_PRE + 3, PAT_PRE + 4, PAT_NEW + 5, PAT_SCH + 0};
 //                                   BREAK      AMEN         JUNGLE       TWO STEP     BREAKBEAT    HALFTIME     BREAKCORE    AMEN CUT
@@ -91,6 +95,13 @@ static volatile u32 sel_presses[10];                      // SEL + a black key: 
 static volatile u32 sel_down;                             // the black keys whose down was a SEL press, a bit a key
 static volatile u32 pad_focus = 0xff;                     // the pad pressed last: while held, the knobs are its (LOAF BREAKER)
 static volatile u32 pad_turned[PADS * 4];                 // its knobs' detents, by pad and knob
+static volatile u32 white_focus = 0xff;                   // the white key pressed last, still held: its slice (K1-K4 its loop)
+static volatile u32 white_held, focus_white;              // the white keys held (a bit a slice); 1: the last key pressed was white
+static volatile u32 key_turned[KEYS * 4];                 // the held white key's knobs' detents, by slice and knob
+static volatile u32 key_resets;                           // SEL with a white key held: its loop back to the defaults
+static volatile u32 shr_down, shr_turned[4];              // SEL + RND held (SHR): K1-K4 SHRED's settings
+static u8 white_slice_of[24] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 static volatile u32 rec_held;                             // REC held (watched on the page): PLAY then goes to the tape
 static volatile u32 woken;                                // keys and pulses that told of the sequencer before `run` did
 
@@ -103,6 +114,7 @@ static volatile u32 st_nsteps, st_pos, st_pads, st_running, st_tape = 256, st_br
 static volatile u32 st_why;                               // why the loop runs: 1 tape, 2 MIDI, 3 its own
 static volatile u32 st_where;                             // where the last block went out: 1 the instrument, 2 the master
 static volatile u32 st_pending = 0xff;                    // the break waiting for the bar line, 0xff none
+static volatile u32 st_moving;                            // a SHRED move playing
 static volatile u32 st_inst_calls, st_master_calls;       // the stages' calls, for the page's line
 
 // the bank, decoded into working memory by the frame function
@@ -111,6 +123,7 @@ static volatile u32 st_inst_calls, st_master_calls;       // the stages' calls, 
 // for the bar line, picked, nor just asked for
 enum { CACHE = LOAF_CACHE_BREAKS };
 static Break breaks[BREAKS_MOST];
+static u32 keysets[BREAKS_MOST][KEYS];                    // each break's own white keys (LOAF BREAKER: each break its own)
 static volatile u32 ready[BREAKS_MOST];                   // 1: decoded in a place of the cache, its roles heard
 static u8 place_of[BREAKS_MOST];                          // its place in the cache, 0xff none
 static u8 roles_heard[BREAKS_MOST];
@@ -165,14 +178,17 @@ extern "C" int loaf_key(const Op1fKey* e) {
         u32 was = op1f_mask();
         if (down && e->shift) {
             sel_down |= kb;
+            if (SEL_LAYER[pad] == SL_SHR) shr_down = 1;
             if (SEL_LAYER[pad] == SL_LATCH) pad_latch ^= bit;
             else if (SEL_LAYER[pad] == SL_KBR) kill_latch ^= 1u;
             else sel_presses[pad] = sel_presses[pad] + 1u;
         } else if (down) {
             pad_mask |= bit;
             pad_focus = pad;
+            focus_white = 0;
         } else if (sel_down & kb) {
             sel_down &= ~kb;                              // the up of a SEL press: nothing held
+            if (SEL_LAYER[pad] == SL_SHR) shr_down = 0;
         } else {
             pad_mask &= ~bit;
         }
@@ -180,6 +196,30 @@ extern "C" int loaf_key(const Op1fKey* e) {
         return 1;
     }
     // shift (SEL) + a white key: slices 15 and on (the white keys hold 14; LOAF BREAKER's breaks have 16)
+    {                                                     // the knobs' focus: the white key pressed last, still held
+        u32 was = op1f_mask();
+        if (down) {
+            u32 sl = m + (e->shift ? 14u : 0u);
+            if (sl >= (u32)KEYS) sl -= (u32)KEYS;
+            white_slice_of[e->key] = (u8)sl;
+            white_held |= 1u << sl;
+            white_focus = sl;
+            focus_white = 1;
+        } else if (white_slice_of[e->key] != 0xff) {
+            u32 sl = white_slice_of[e->key];
+            white_slice_of[e->key] = 0xff;
+            white_held &= ~(1u << sl);
+            if (white_focus == sl) {                      // let go: the lowest still held takes over
+                u32 h = white_held, t = 0;
+                if (!h) white_focus = 0xff;
+                else {
+                    while (!((h >> t) & 1u)) ++t;
+                    white_focus = t;
+                }
+            }
+        }
+        op1f_unmask(was);
+    }
     push(EV_KEY, (u32)e->key, down, down && e->shift ? 1u : 0u);
     return 1;
 }
@@ -314,6 +354,7 @@ static void play_block(u32 host, i32* out, u32 frames, u32 period, u32 transport
     st_key = s.key;
     st_roll = s.roll;
     st_tape = s.tape;
+    st_moving = s.moving;
     st_blocks = st_blocks + 1u;
     st_clipped = eng.clipped;
     static const Break* seen_brk;
@@ -401,9 +442,18 @@ extern "C" int loaf_input(const Op1fInput* e) OP1F_NAMED("loaf_input");
 extern "C" int loaf_input(const Op1fInput* e) {
     if (e->bytes < (u32)INPUT_LEVEL_4 || !e->mine) return 0;
     if (e->what == (u32)OP1F_TURN && e->key < 4u) {
+        u32 wf = white_focus;
+        if (focus_white && wf < (u32)KEYS && ((white_held >> wf) & 1u)) {   // a white key held: K1-K4 its loop
+            key_turned[wf * 4u + e->key] = key_turned[wf * 4u + e->key] + (u32)(e->turn >> 10);
+            return 1;
+        }
         u32 f = pad_focus;
         if (f < (u32)PADS && ((pad_mask >> f) & 1u)) {    // a pad held: K1-K4 tune it
             pad_turned[f * 4u + e->key] = pad_turned[f * 4u + e->key] + (u32)(e->turn >> 10);
+            return 1;
+        }
+        if (shr_down) {                                   // SHR held: SHRED's settings, from any page
+            shr_turned[e->key] = shr_turned[e->key] + (u32)(e->turn >> 10);
             return 1;
         }
         u32 k = e->key + (e->shift ? 4u : 0u);
@@ -458,6 +508,9 @@ extern "C" int loaf_input(const Op1fInput* e) {
     case K_HELP:                                          // the shortcuts card
         if (down) bump(&help_presses);
         return 1;
+    case K_SHIFT:                                         // SEL with a white key held: its loop back to the defaults
+        if (down && focus_white && white_focus < (u32)KEYS && ((white_held >> white_focus) & 1u)) bump(&key_resets);
+        return OP1F_SEEN;
     default:
         return 0;
     }
@@ -475,6 +528,7 @@ static struct {
     u32 seen_page[4], seen_oct[2], seen_oct_zero, seen_sel[10];
     u32 page, help;                                       // the page shown; the shortcuts card on
     u32 seen_pad[PADS * 4];
+    u32 seen_key[KEYS * 4], seen_key_resets, seen_shr[4], keys_of;   // keys_of: the break whose keys are in p.keys
     u32 ask_brk;                                          // the break picked goes to the stage once it is decoded
     Params p;
     u32 seen_turn[8], seen_click[4];
@@ -696,6 +750,8 @@ static void defaults() {
     ui.p.level = 80;
     ui.p.half = 0;
     padset_defaults(ui.p.ps);
+    ui.p.shred = shred_pack(1, 0, 0, 0);                  // SNARE RUSH, by key (SEL + RND)
+    ui.keys_of = 0xffffffffu;
     ui.pattern_back = PAT_PRE;                            // the ochre click brings AMEN first
     for (u32 i = 0; i < (u32)SLOTS; ++i) ui.slots[i] = SLOT_FIRST[i];
     ui.slot_now = 0;
@@ -736,6 +792,21 @@ static void load() {
     if (ui.file[1] >= 3u && got >= (int)(FILE_PS + PS_N) * 4) {   // version 3: the pads' settings (each held to its range when used)
         for (u32 i = 0; i < (u32)PS_N; ++i) ui.p.ps[i] = (i32)ui.file[FILE_PS + i] - 1000;
     }
+    if (ui.file[1] >= 4u && got >= (int)(FILE_KEYS + 1) * 4) {   // version 4: SHRED, the breaks' white keys
+        u32 sh = ui.file[FILE_SHRED];
+        if ((sh & 255u) <= (u32)MOVES && ((sh >> 8) & 255u) <= (u32)MV_EVERY_OFF) ui.p.shred = sh & 0x0303ffffu;
+        u32 n = ui.file[FILE_KEYS] <= (u32)KEY_RECORDS ? ui.file[FILE_KEYS] : 0u;
+        for (u32 r = 0; r < n; ++r) {
+            u32 at = FILE_KEYS + 1u + r * (u32)KEY_RECORD;
+            if (got < (int)(at + KEY_RECORD) * 4) break;
+            char nm[13];
+            for (u32 c = 0; c < 12u; ++c) nm[c] = (char)(ui.file[at + (c >> 2)] >> (8u * (c & 3u)));
+            nm[12] = 0;
+            u32 bi = find_break(nm);
+            if (bi < nbreaks)
+                for (u32 k = 0; k < (u32)KEYS; ++k) keysets[bi][k] = ui.file[at + 3u + k];
+        }
+    }
     op1f_log(3, LOG_FILE, 31, "loaf: settings read: %s, pattern %s, chaos %u", breaks[ui.sel].name, pattern_name(ui.p.pattern),
              ui.p.chaos);
 }
@@ -759,9 +830,22 @@ static void save(u32 disk) {
     for (u32 i = 0; i < (u32)SLOTS; ++i) ui.file[15 + (i >> 2)] |= (ui.slots[i] & 255u) << (8u * (i & 3u));
     ui.file[17] = ui.slot_now;
     for (u32 i = 0; i < (u32)PS_N; ++i) ui.file[FILE_PS + i] = (u32)(ui.p.ps[i] + 1000);
-    int got = op1f_write(&op1f_card_loaf, FOLDER, SAVED, ui.file, sizeof ui.file);
+    ui.file[FILE_SHRED] = ui.p.shred;
+    u32 n = 0;
+    for (u32 bi = 0; bi < nbreaks && n < (u32)KEY_RECORDS; ++bi) {   // the breaks with white keys of their own
+        u32 any = 0;
+        for (u32 k = 0; k < (u32)KEYS; ++k) any |= keysets[bi][k];
+        if (!any) continue;
+        u32 at = FILE_KEYS + 1u + n * (u32)KEY_RECORD;
+        for (u32 c = 0; c < 12u && breaks[bi].name[c]; ++c) ui.file[at + (c >> 2)] |= (u32)(u8)breaks[bi].name[c] << (8u * (c & 3u));
+        for (u32 k = 0; k < (u32)KEYS; ++k) ui.file[at + 3u + k] = keysets[bi][k];
+        ++n;
+    }
+    ui.file[FILE_KEYS] = n;
+    u32 bytes = (FILE_KEYS + 1u + n * (u32)KEY_RECORD) * 4u;   // (only the records used)
+    int got = op1f_write(&op1f_card_loaf, FOLDER, SAVED, ui.file, bytes);
     ui.dirty = 0;
-    if (got == (int)sizeof ui.file) ++ui.writes;
+    if (got == (int)bytes) ++ui.writes;
     else op1f_log(2, LOG_FILE, 32, "loaf: loaf.bin not written (answer %d)", got);
 }
 
@@ -771,7 +855,19 @@ static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v;
 enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, P_GATE, P_LEVEL, P_HALF, P_RESO,
        // a held pad's (LOAF BREAKER's PAD_KNOB): its settings, and LATCH
        P_RATE, P_RDECAY, P_RPITCH, P_REVSPD, P_FRZLEN, P_FRZPIT, P_HLFSPD, P_STOP, P_SPIN, P_GATERATE, P_GATELEN,
-       P_RNDAMT, P_RNDPIT, P_TARGET, P_FRESO, P_FSPEED, P_LATCH };
+       P_RNDAMT, P_RNDPIT, P_TARGET, P_FRESO, P_FSPEED, P_LATCH,
+       // SHRED (HOME's third tab, SHR held), a white key held (its loop)
+       P_MOVE, P_EVERY, P_SLEN, P_WHERE, P_KLEN, P_KPITCH, P_KMODE, P_KDECAY };
+static const char* const MOVE_NAME[MOVES + 1] = {"OFF", "SNARE RUSH", "DRILL BURST", "REVERSE", "TAPE STOP", "SLICE LOOP",
+                                                 "7/8 BAR", "PITCH DIVE", "GATE CHOP"};
+static const char* const EVERY_NAME[8] = {"BY KEY", "1 BAR", "2 BARS", "4 BARS", "8 BARS", "16 BARS", "RANDOM", "OFF"};
+static const u8 EVERY_ORDER[8] = {MV_EVERY_OFF, 0, 1, 2, 3, 4, 5, 6};   // (OFF turned first: the key its settings, no move)
+static const char* const SLEN_NAME[4] = {"AUTO", "1/4 BAR", "1/2 BAR", "1 BAR"};
+static const char* const WHERE_NAME[3] = {"BAR END", "BAR START", "NEXT BEAT"};
+static const u8 KEY_ORDER[KEY_LENS] = {0, 1, 2, 10, 3, 8, 4, 9, 5, 6, 7};   // LENGTH shortest first (LOAF BREAKER's)
+static const u16 KEY_SL_Q8[KEY_LENS] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 384, 768, 192};
+static const char* const KMODE_NAME[KEY_MODES] = {"LOOP", "PING-PONG", "REVERSE", "ONE SHOT"};
+static const u16 KDECAY_MS[KEY_DECAYS] = {0, 25, 34, 47, 64, 87, 119, 162, 222, 303, 414, 566, 773, 1056, 1442, 1970};
 static const u8 PAD_KNOBS[PADS][4] = {
     {P_RATE, P_FILTER, P_RPITCH, P_RDECAY}, {P_RATE, P_FILTER, P_RPITCH, P_RDECAY}, {P_RATE, P_FILTER, P_RPITCH, P_RDECAY},
     {P_REVSPD, P_NONE, P_NONE, P_LATCH},       // REV
@@ -793,11 +889,12 @@ static const char* const GATE_NAME[3] = {"1/8", "1/16", "1/32"};
 static const u8 PAGE_KNOBS[PAGES][2][4] = {
     {{P_BREAK, P_PATTERN, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},    // HOME › PERFORM
     {{P_CHAOS, P_ROLLS, P_SEED, P_PATTERN}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},       // HOME › CHAOS
+    {{P_MOVE, P_EVERY, P_SLEN, P_WHERE}, {P_PITCH, P_GATE, P_PATTERN, P_LEVEL}},       // HOME › SHRED
     {{P_PATTERN, P_HALF, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},     // SEQ › BRK SEQ
     {{P_PITCH, P_GATE, P_LEVEL, P_BREAK}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},         // EDIT › BREAK
     {{P_LEVEL, P_FILTER, P_RESO, P_HALF}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},        // LFO › MIX
 };
-static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "SEQ BRK SEQ", "EDIT BREAK", "LFO MIX"};
+static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "HOME SHRED", "SEQ BRK SEQ", "EDIT BREAK", "LFO MIX"};
 
 static u32 step_break(i32 d) {                            // the break d places on by tempo; 1 when it moved
     u32 at = 0;
@@ -836,9 +933,38 @@ static u32 turn_param(u32 id, i32 d) {                    // a knob's detents; 1
     case P_TARGET: ui.p.ps[PS_FLT_TARGET] = clampi(ui.p.ps[PS_FLT_TARGET] + 2 * d, -50, 50); break;
     case P_FRESO: ui.p.ps[PS_FLT_RESO] = clampi(ui.p.ps[PS_FLT_RESO] + 5 * d, 0, 95); break;
     case P_FSPEED: ui.p.ps[PS_FLT_SPEED] = clampi(ui.p.ps[PS_FLT_SPEED] + 5 * d, 0, 100); break;
+    case P_MOVE: case P_EVERY: case P_SLEN: case P_WHERE: {
+        u32 sh = ui.p.shred, mv = sh & 255u, ev = (sh >> 8) & 255u, ln = (sh >> 16) & 3u, wh = shred_where(sh);
+        if (id == P_MOVE) mv = (u32)clampi((i32)mv + (d > 0 ? 1 : -1), 0, MOVES);
+        else if (id == P_EVERY) {
+            i32 at = 0;
+            while (at < 8 && EVERY_ORDER[at] != ev) ++at;
+            ev = EVERY_ORDER[clampi((at < 8 ? at : 1) + (d > 0 ? 1 : -1), 0, 7)];
+        } else if (id == P_SLEN) ln = (u32)clampi((i32)ln + (d > 0 ? 1 : -1), 0, 3);
+        else wh = (u32)clampi((i32)wh + (d > 0 ? 1 : -1), 0, 2);
+        ui.p.shred = shred_pack(mv, ev, ln, wh);
+        break;
+    }
     default: break;
     }
     return 0;
+}
+
+static u32 keys_break() { return st_break < nbreaks ? st_break : ui.sel < nbreaks ? ui.sel : 0u; }   // the break playing
+
+static void turn_key(u32 sl, u32 k, i32 d) {              // a held white key's knob: its loop, for the break playing
+    u32 kb = keys_break(), w = keysets[kb][sl], len = ks_len(w), mode = ks_mode(w), dec = ks_decay(w);
+    i32 pitch = ks_pitch(w);
+    if (k == 0) {                                         // LENGTH: shortest first
+        i32 at = 0;
+        while (at < KEY_LENS && KEY_ORDER[at] != len) ++at;
+        len = KEY_ORDER[clampi((at < KEY_LENS ? at : 4) + d, 0, KEY_LENS - 1)];
+    } else if (k == 1) pitch = clampi(pitch + d, -12, 12);
+    else if (k == 2) mode = (u32)clampi((i32)mode + (d > 0 ? 1 : -1), 0, KEY_MODES - 1);
+    else dec = (u32)clampi((i32)dec + d, 0, KEY_DECAYS - 1);
+    keysets[kb][sl] = ks_pack(len, pitch, mode, dec);
+    ui.p.keys[sl] = keysets[kb][sl];
+    ui.keys_of = kb;
 }
 
 static void turn_pad(u32 pad, u32 k, i32 d) {             // a held pad's knob
@@ -872,6 +998,36 @@ static void knobs(u32 ms) {
         if (!d) continue;
         changed = 1;
         brk |= turn_param(PAGE_KNOBS[ui.page][k >> 2][k & 3u], d);
+    }
+    {
+        u32 kb = keys_break();                            // the keys of the break playing (a break swapped at the bar line)
+        if (kb != ui.keys_of) {
+            for (u32 k = 0; k < (u32)KEYS; ++k) ui.p.keys[k] = keysets[kb][k];
+            ui.keys_of = kb;
+            publish();
+        }
+    }
+    for (u32 kk = 0; kk < (u32)KEYS * 4u; ++kk) {         // a held white key's knobs: its loop
+        u32 t = key_turned[kk];
+        i32 d = (i32)(t - ui.seen_key[kk]);
+        ui.seen_key[kk] = t;
+        if (!d) continue;
+        changed = 1;
+        turn_key(kk >> 2, kk & 3u, d);
+    }
+    if (counted(&key_resets, &ui.seen_key_resets) && white_focus < (u32)KEYS) {   // SEL: that key back to the defaults
+        u32 kb = keys_break();
+        keysets[kb][white_focus] = 0;
+        ui.p.keys[white_focus] = 0;
+        changed = 1;
+    }
+    for (u32 k = 0; k < 4u; ++k) {                        // SHR held: MOVE EVERY LENGTH WHERE
+        u32 t = shr_turned[k];
+        i32 d = (i32)(t - ui.seen_shr[k]);
+        ui.seen_shr[k] = t;
+        if (!d) continue;
+        changed = 1;
+        turn_param(PAGE_KNOBS[PG_SHRED][0][k], d);
     }
     for (u32 pk = 0; pk < (u32)PADS * 4u; ++pk) {         // a held pad's knobs
         u32 t = pad_turned[pk];
@@ -928,6 +1084,13 @@ static void knobs(u32 ms) {
         ui.p.half ^= 1u;
         changed = 1;
     }
+    if (counted(&sel_presses[8], &ui.seen_sel[8])) {        // SHR: SHRED's move at this bar's end (or the next)
+        u32 ev = (ui.p.shred >> 8) & 255u;
+        if ((ui.p.shred & 255u) && ev != (u32)MV_EVERY_OFF) {   // (EVERY OFF: the key its settings alone)
+            ui.p.shred_fire = ui.p.shred_fire + 1u;
+            publish();
+        }
+    }
     if (counted(&sel_presses[6], &ui.seen_sel[6]) & 1u) {   // BSQ: BRK SEQ off and back
         if (ui.p.pattern) {
             ui.pattern_back = ui.p.pattern;
@@ -956,10 +1119,13 @@ static void knobs(u32 ms) {
         changed = 1;
     }
     for (u32 t = 0; t < 4u; ++t) {                        // T1-T4: HOME (again: its next tab), SEQ, EDIT, LFO
-        if (!counted(&page_presses[t], &ui.seen_page[t])) continue;
+        u32 n = counted(&page_presses[t], &ui.seen_page[t]);
+        if (!n) continue;
         ui.help = 0;
-        if (t == 0) ui.page = ui.page == PG_PERFORM ? (u32)PG_CHAOS : (u32)PG_PERFORM;
-        else ui.page = t == 1 ? (u32)PG_BRKSEQ : t == 2 ? (u32)PG_BREAK : (u32)PG_MIX;
+        for (; n && n < 16u; --n) {                       // (each press a step, two in a frame too)
+            if (t == 0) ui.page = ui.page == PG_PERFORM ? (u32)PG_CHAOS : ui.page == PG_CHAOS ? (u32)PG_SHRED : (u32)PG_PERFORM;
+            else ui.page = t == 1 ? (u32)PG_BRKSEQ : t == 2 ? (u32)PG_BREAK : (u32)PG_MIX;
+        }
     }
     if (counted(&help_presses, &ui.seen_help)) ui.help ^= 1u;
     if (!changed) return;
@@ -1065,6 +1231,10 @@ static void param_text(u32 id, char* out) {
         break;
     case P_FRESO: put(out, put_int(out, 0, ui.p.ps[PS_FLT_RESO]), "%"); break;
     case P_FSPEED: put(out, put_int(out, 0, ui.p.ps[PS_FLT_SPEED]), "%"); break;
+    case P_MOVE: put(out, 0, MOVE_NAME[clampi((i32)(ui.p.shred & 255u), 0, MOVES)]); break;
+    case P_EVERY: put(out, 0, EVERY_NAME[((ui.p.shred >> 8) & 255u) < 8u ? (ui.p.shred >> 8) & 255u : 0u]); break;
+    case P_SLEN: put(out, 0, SLEN_NAME[(ui.p.shred >> 16) & 3u]); break;
+    case P_WHERE: put(out, 0, WHERE_NAME[shred_where(ui.p.shred)]); break;
     default: break;
     }
 }
@@ -1072,8 +1242,9 @@ static void param_text(u32 id, char* out) {
 static const char* param_name(u32 id) {
     static const char* const N[] = {"", "BREAK", "PATTERN", "CHAOS", "ROLLS", "SEED", "BRK FLT", "PITCH", "GATE", "LEVEL", "BREAK TIME", "RESO",
                                     "RATE", "DECAY", "PITCH", "SPEED", "LENGTH", "PITCH", "SPEED", "STOP", "SPIN UP", "RATE", "LENGTH",
-                                    "AMOUNT", "PITCH", "TARGET", "RESO", "SPEED", "LATCH"};
-    return id <= (u32)P_LATCH ? N[id] : "";
+                                    "AMOUNT", "PITCH", "TARGET", "RESO", "SPEED", "LATCH",
+                                    "MOVE", "EVERY", "LENGTH", "WHERE", "LENGTH", "PITCH", "MODE", "DECAY"};
+    return id <= (u32)P_KDECAY ? N[id] : "";
 }
 
 static u32 param_lit(u32 id) {
@@ -1090,7 +1261,7 @@ static u32 param_lit(u32 id) {
 }
 
 static const unsigned KNOB_COLOUR[4] = {BLUE, OCHRE, GREY, RED};
-static const char* const SEL_NAME[10] = {"CHS", "KBR", "BTM", "REV", "FRZ", "HLF", "BSQ", "GAT", "RND", "FLT"};
+static const char* const SEL_NAME[10] = {"CHS", "KBR", "BTM", "REV", "FRZ", "HLF", "BSQ", "GAT", "SHR", "FLT"};
 
 // BRK SEQ's lanes as the engine has them (KICK SNARE HAT LOOP, the FX row), a column a 16th, the playing one lit
 static void paint_lanes(void* c) {
@@ -1146,15 +1317,16 @@ static void paint_help(void* c) {
         "PLAY  PLAY / STOP THE LOOP (REC+PLAY: TAPE)",
         "STOP  STOP     SHIFT  SEL (+KNOB, +BLACK KEY)",
         "< >   OCT- OCT+: PITCH (BOTH: 0)",
-        "T1 HOME  T2 SEQ (BRK SEQ)  T3 EDIT  T4 LFO (MIX)",
+        "T1 HOME (AGAIN: CHAOS, SHRED)  T2 SEQ  T3 EDIT  T4 MIX",
         "1-8   BRK SEQ PATTERNS (SEL+1-8: KEEP)",
         "LIFT / DROP  BREAK BEFORE / AFTER",
         "SCISSORS  CHS: CHAOS OFF / ON",
-        "SEL+BLACK  CHS KBR BTM REV FRZ HLF BSQ GAT RND FLT",
+        "SEL+BLACK  CHS KBR BTM REV FRZ HLF BSQ GAT SHR FLT",
+        "HOLD A KEY + K1-K4: ITS SETTINGS (WHITE: ITS LOOP)",
         "SEL+WHITE 1 2  SLICES 15 16      HELP: CLOSE",
     };
     op1f_paint_box(c, 0, 0, 480, 224, BLACK);
-    for (u32 i = 0; i < 10u; ++i) text_at(c, 10, 8 + (i32)i * 21, L[i], i ? LIGHT : RED, i ? 1 : 2);
+    for (u32 i = 0; i < 11u; ++i) text_at(c, 10, 6 + (i32)i * 19, L[i], i ? LIGHT : RED, i ? 1 : 2);
 }
 
 static void paint(void* c, u32 shift) {
@@ -1171,6 +1343,7 @@ static void paint(void* c, u32 shift) {
     if (ui.sel != shown && st_running) at = put(ui.text, at, " >");     // waiting for the bar line
     text_at(c, 86, 6, ui.text, WHITE, 2);
     text_at(c, 86, 26, PAGE_NAME[ui.page], GREY, 1);
+    if (st_moving) text_at(c, 86 + text_w(PAGE_NAME[ui.page], 1) + 10, 26, "SHRED", AMBER, 1);   // a move playing
     at = 0;
     if (!bank_ok) at = put(ui.text, 0, "NO BANK");
     else if (!ui.memory) at = put(ui.text, 0, "MEMORY...");
@@ -1243,7 +1416,7 @@ static void paint(void* c, u32 shift) {
         if (shift) {
             u32 sl = SEL_LAYER[k];
             u32 lit = sl == SL_LATCH ? la : sl == SL_KBR ? kill_latch : sl == SL_BTM ? ui.p.half : sl == SL_BSQ ? ui.p.pattern != 0
-                                                                                                    : ui.p.chaos != 0;
+                      : sl == SL_SHR ? st_moving : ui.p.chaos != 0;
             op1f_paint_box(c, x, 134, 44, 18, lit ? SKY : DARK);
             text_mid(c, x + 22, 140, SEL_NAME[k], lit ? BLACK : WHITE, 1);
         } else {
@@ -1264,8 +1437,48 @@ static void paint(void* c, u32 shift) {
         op1f_paint_box(c, x, 156, 30, 24, lit ? LIGHT : dim ? DARKER : DARK);
         put_int(ui.text, 0, (i32)s2 + 1);
         text_mid(c, x + 15, 161, ui.text, lit ? BLACK : dim ? MID : WHITE, 2);
+        if (s2 < (u32)KEYS && keysets[keys_break()][s2]) op1f_paint_box(c, x + 24, 158, 4, 4, AMBER);   // a loop of its own
     }
-    // the knobs: a held pad's (LOAF BREAKER: K1-K4 tune the pad held), else the page's (with SEL, their second set)
+    // the knobs: a held white key's (its loop), a held pad's (LOAF BREAKER: K1-K4 tune the key held), SHR's, else the
+    // page's (with SEL, their second set)
+    u32 wf = white_focus;
+    if (focus_white && wf < (u32)KEYS && ((white_held >> wf) & 1u)) {
+        u32 w = keysets[keys_break()][wf];
+        op1f_paint_box(c, 0, 176, 480, 9, BLACK);
+        at = put_int(ui.text, put(ui.text, 0, "KEY "), (i32)wf + 1);
+        text_at(c, 8, 177, ui.text, AMBER, 1);
+        for (u32 k = 0; k < 4u; ++k) {
+            if (k == 0) {                                 // LENGTH, as music for this break
+                u32 len = ks_len(w), q8 = b ? (u32)muldiv(KEY_SL_Q8[len], b->bars * 16u, b->nslices ? b->nslices : 16u) : 0u;
+                static const u16 Q8[11] = {64, 128, 256, 384, 512, 768, 1024, 1536, 2048, 4096, 8192};
+                static const char* const QN[11] = {"1/64", "1/32", "1/16", "3/32", "1/8", "3/16", "1/4", "3/8", "1/2", "1 BAR", "2 BARS"};
+                static const char* const SN[KEY_LENS] = {"1/8 SL", "1/4 SL", "1/2 SL", "1 SLICE", "2 SL", "4 SL", "8 SL", "16 SL",
+                                                         "1.5 SL", "3 SL", "0.75 SL"};
+                const char* t = SN[len];
+                for (u32 i = 0; i < 11u; ++i)
+                    if (Q8[i] == q8) t = QN[i];
+                put(ui.text, 0, t);
+            } else if (k == 1) {
+                i32 v = ks_pitch(w);
+                put(ui.text, put_int(ui.text, put(ui.text, 0, v > 0 ? "+" : ""), v), "ST");
+            } else if (k == 2) put(ui.text, 0, KMODE_NAME[ks_mode(w)]);
+            else if (ks_decay(w)) put(ui.text, put_int(ui.text, 0, KDECAY_MS[ks_decay(w)]), " MS");
+            else put(ui.text, 0, "OFF");
+            card(c, 4 + (i32)k * 120, k == 0 ? "LENGTH" : k == 1 ? "PITCH" : k == 2 ? "MODE" : "DECAY", ui.text, KNOB_COLOUR[k],
+                 k == 3 ? ks_decay(w) != 0u : 1u);
+        }
+        return;
+    }
+    if (shr_down) {
+        op1f_paint_box(c, 0, 176, 480, 9, BLACK);
+        text_at(c, 8, 177, "SHRED", AMBER, 1);
+        for (u32 k = 0; k < 4u; ++k) {
+            u32 id = PAGE_KNOBS[PG_SHRED][0][k];
+            param_text(id, ui.text);
+            card(c, 4 + (i32)k * 120, param_name(id), ui.text, KNOB_COLOUR[k], 1u);
+        }
+        return;
+    }
     u32 fp = pad_focus;
     if (fp < (u32)PADS && ((pad_mask >> fp) & 1u)) {
         op1f_paint_box(c, 0, 176, 480, 9, BLACK);

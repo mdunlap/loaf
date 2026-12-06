@@ -124,6 +124,9 @@ void copy_params(Params* to, const Params* from) {
     to->level = from->level;
     to->half = from->half;
     for (u32 i = 0; i < (u32)PS_N; ++i) to->ps[i] = from->ps[i];
+    for (u32 i = 0; i < (u32)KEYS; ++i) to->keys[i] = from->keys[i];
+    to->shred = from->shred;
+    to->shred_fire = from->shred_fire;
 }
 
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -435,6 +438,7 @@ static void voice_start(Engine& e, i32 s, int rev, i32 at, u32 gain) {
     n->wrap = (u8)(e.running && !rev);
     n->gate_left = -1;
     n->frac = 0;
+    n->envf = 0;
     n->active = 1;
 }
 
@@ -464,27 +468,88 @@ static void trigger(Engine& e, i32 s, int rev) {
 
 // ---------------------------------------------------------------- the white keys
 
+// a key's LENGTH in slices (Q8): 1/8 1/4 1/2 1 2 4 8 16, then 1.5 3 0.75 (LOAF BREAKER's BRK_KEY_SLICES)
+static const u32 KEY_SL_Q8[KEY_LENS] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 384, 768, 192};
+// DECAY 1..15: each repeat to -40 dB in 25 .. 1970 ms, as a factor every 64 frames at 44.1 kHz (Q16)
+static const u16 KEY_ENV_Q16[KEY_DECAYS] = {0, 50162, 53888, 56789, 59011, 60693, 61954, 62894, 63592, 64107, 64487,
+                                            64766, 64972, 65122, 65233, 65314};
+
+// ---------------------------------------------------------------- SHRED's moves (LOAF BREAKER's BC_MOVE, bc_at)
+
+// SNARE RUSH, DRILL BURST, REVERSE, TAPE STOP, SLICE LOOP, 7/8 BAR, PITCH DIVE, GATE CHOP: a length, then its tokens
+static const u8 BC_MOVE[72] = {
+    0x04, 0x5A, 0x00, 0x00, 0x00, 0x08, 0x4B, 0x00, 0x4A, 0x00, 0x4B, 0x00, 0x52, 0x00, 0x04, 0x82,
+    0x00, 0x00, 0x00, 0x08, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x41, 0x00, 0x00,
+    0x00, 0x52, 0x00, 0x00, 0x00, 0x10, 0x01, 0x00, 0x02, 0x00, 0x01, 0x02, 0x00, 0x01, 0x00, 0x02,
+    0x00, 0x01, 0x02, 0x00, 0x42, 0x02, 0x08, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
+    0x7D, 0x7D, 0x7D, 0x7D, 0x7D, 0x7D, 0x7D, 0x7D,
+};
+static const u8 BC_MOFF[MOVES] = {0, 5, 14, 19, 28, 37, 54, 63};
+
+// the move's token at pattern 16th pos (1), or none (0); decide: this is the step being played (a move may start)
+static int bc_at(Engine& e, u32 pos, int decide, u32* t) {
+    u32 sh = e.p.shred, mv = sh & 255u, ev = (sh >> 8) & 255u, lc = (sh >> 16) & 3u, wh = shred_where(sh);
+    u32 b16 = pos & 15u, bar = pos >> 4;
+    if (!mv || mv > (u32)MOVES) return 0;
+    if (ev >= (u32)MV_EVERY_OFF) ev = 0;
+    const u8* m = &BC_MOVE[BC_MOFF[mv - 1u]];
+    u32 len = m[0] ? m[0] : 1u, L = lc ? 4u << (lc - 1u) : len, at = wh == 0u ? 16u - L : 0u;
+    if (decide && pos < e.bc_from && e.bc_from != 0xffffffffu) e.bc_from = 0xffffffffu;   // (the pattern from its start)
+    if (decide && (wh == 2u ? !(b16 & 3u) : b16 == at)) {   // a place it may start: fired, or EVERY's
+        int go = e.p.shred_fire != e.bc_seen;
+        e.bc_seen = e.p.shred_fire;
+        if (b16 == at) {
+            u32 eb = wh ? bar : bar + 1u;  // (BAR END: the bar before EVERY's; the others its first)
+            if (ev >= 1u && ev <= 5u) go |= !(eb & ((1u << (ev - 1u)) - 1u));
+            else if (ev == 6u) go |= !(rand32(e) & 3u);
+        }
+        if (go) e.bc_from = pos;
+    }
+    if (e.bc_from != 0xffffffffu && pos >= e.bc_from && pos - e.bc_from < L) {
+        u32 r = pos - e.bc_from + (len - below(L, len)) ;   // (round the move: it ends on its own end)
+        *t = m[1u + below(r, len)];
+        return 1;
+    }
+    return 0;
+}
+
+static void key_refresh(Engine& e, i32 s) {   // key s's settings as they are now: its length in 16ths
+    const Break* b = e.b;
+    u32 w = s >= 0 && s < (i32)KEYS ? e.p.keys[s] : 0u;
+    e.key_steps_q8 = muldiv(b->bars * STEPS_BAR, KEY_SL_Q8[ks_len(w)], b->nslices ? b->nslices : 16u);
+    if (!e.key_steps_q8) e.key_steps_q8 = 1;
+    e.key_mode = ks_mode(w);
+    e.key_envf = KEY_ENV_Q16[ks_decay(w)];
+}
+
 static void key_begin(Engine& e, i32 s) {   // a repeat of key s's loop: its window from the slice's start
     const Break* b = e.b;
     if (s < 0 || (u32)s >= b->nslices) return;
+    key_refresh(e, s);
     u32 loop = b->bars * STEPS_BAR;
     u32 sixteenth_q12 = udiv(b->len << 8, loop) << 4;                    // a 16th in the break's samples, Q12
     e.key_lo = (i32)(b->slice[s] << 12);
-    e.key_w = (i32)((e.key_steps_q8 * (sixteenth_q12 >> 8)));            // steps x a 16th
+    e.key_w = (i32)((e.key_steps_q8 * (sixteenth_q12 >> 8)));            // steps x a 16th (16 slices: under 2^31)
     if (e.key_w < (32 << 12)) e.key_w = 32 << 12;
-    int rev = (e.pads_now >> PAD_REV) & 1u;
+    int rev = e.key_mode == KEY_REVERSE || (e.key_mode == KEY_PINGPONG && (e.key_n & 1u));
+    rev ^= (int)((e.pads_now >> PAD_REV) & 1u);
     i32 hi = e.key_lo + e.key_w > (i32)(b->len << 12) ? (i32)(b->len << 12) : e.key_lo + e.key_w;
     voice_start(e, s, rev, rev ? hi - 4096 : e.key_lo, ONE);
     Voice* n = &e.v[e.cur];
     n->lo = e.key_lo;
+    n->envf = e.key_envf;
     if (rev) {                            // backwards: round the window until the next repeat
         n->hi = hi;
-        n->loop = 1;
+        n->loop = (u8)(e.key_mode != KEY_ONESHOT);
+        n->wrap = 0;
+    } else if (e.key_mode == KEY_ONESHOT) {   // once through the window, then quiet
+        n->hi = hi;
         n->wrap = 0;
     } else {                              // forwards it runs on until the next repeat
         n->hi = (i32)(b->len << 12);
         n->wrap = 1;
     }
+    e.key_pitch = ks_pitch(s >= 0 && s < (i32)KEYS ? e.p.keys[s] : 0u);
 }
 
 static void key_let_go(Engine& e) {      // playing: the key's sound runs on into the loop; stopped: it ends with its window
@@ -503,6 +568,7 @@ static void key_let_go(Engine& e) {      // playing: the key's sound runs on int
 static void key_snapped(Engine& e) {
     i32 s = e.key_pending;
     e.key_pending = -1;
+    e.key_n = 0;
     key_begin(e, s);
     e.key_left = (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4) + 16;   // Q4 frames: steps x a 16th
     if ((e.held >> s) & 1u) e.key_slice = s;
@@ -701,13 +767,16 @@ static void on_step_in(Engine& e) {
     if (suppressed(e)) return;
     u32 have = 0, qon = 0, qrev = 0, qcut = 0, qroll = 0, qcode = 0, ratch = 1;
     i32 qslice = -1, qpitch = 0;
-    if (e.prog.on) {                      // BRK SEQ: its lanes over the break, its FX row's tokens
-        u32 pp = (e.steps_total - e.pat_org) >> (e.p.half ? 1 : 0), t, rat;
-        if (pl_tok(e.prog, pp, &t, &rat)) {
+    e.bc_mv = 0;
+    u32 pp = (e.steps_total - e.pat_org) >> (e.p.half ? 1 : 0), t = 0, rat = 1;
+    int mv = (e.p.shred & 255u) ? bc_at(e, pp, 1, &t) : 0;   // a SHRED move first (it wins over the pattern for its bar)
+    if (mv || e.prog.on) {                // BRK SEQ: its lanes over the break, its FX row's tokens
+        e.bc_mv = (u32)mv;
+        if (mv || pl_tok(e.prog, pp, &t, &rat)) {
             u32 k = t & 7u, c = (t >> 3) & 15u;
             have = 1;
             qon = k != 0u;
-            qslice = k >= 1u && k <= 4u ? bc_pick(b, k, (u32)e.step, n) : -1;
+            qslice = k >= 1u && k <= 4u ? (mv ? bc_role(b, k) : bc_pick(b, k, (u32)e.step, n)) : -1;   // (a move: the role's first)
             qpitch = c == 13u ? -12 : c == 14u ? 12 : 0;
             qrev = (t & 0x80u) != 0u;
             qcut = c == 15u;
@@ -724,7 +793,8 @@ static void on_step_in(Engine& e) {
             }
             if (k == 7u) {                // STOP: a tape stop down to nothing by the next hit
                 u32 q = 1, u, rr;
-                while (q < 16u && (!pl_tok(e.prog, pp + q, &u, &rr) || !(u & 7u))) ++q;
+                if (mv) while (q < 16u && bc_at(e, pp + q, 0, &u) && !(u & 7u)) ++q;   // (a move's: within the move)
+                else while (q < 16u && (!pl_tok(e.prog, pp + q, &u, &rr) || !(u & 7u))) ++q;
                 e.bc_tdec = udiv(ONE24, q * (u32)(e.sl_q4 >> 4) << (e.p.half ? 1 : 0));
             }
         } else {
@@ -774,6 +844,7 @@ static void on_step_in(Engine& e) {
         }
     }
     i32 keep = e.step_pitch;
+    e.key_pitch = 0;                      // the loop's own sound now, not a key's
     trigger(e, sl, rev);
     e.step_pitch = keep;
     if (cut && sl >= 0) e.v[e.cur].gate_left = (i32)(((b->slice[sl + 1] - b->slice[sl]) << 12) >> 2);
@@ -823,6 +894,13 @@ void init(Engine& e) {
     e.rev_q14 = 16384;
     e.half_q14 = 8192;
     e.roll_gain = ONE;
+    e.bc_from = 0xffffffffu;
+    e.bc_seen = 0;
+    e.bc_mv = 0;
+    e.key_n = 0;
+    e.key_pitch = 0;
+    e.key_mode = 0;
+    e.key_envf = 0;
     e.pitch_cache_q8 = 0x7fffffff;
     e.rng = 0x9E3779B9u;
     e.p.gate = 100;
@@ -917,6 +995,7 @@ void key(Engine& e, int s, int down) {
         if (e.running) {
             e.key_pending = s;            // at the next 16th
         } else {
+            e.key_n = 0;
             key_begin(e, s);              // free play: at once, and held, round its window
             e.key_left = (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4) + 16;
             e.key_slice = s;
@@ -977,6 +1056,7 @@ void status(const Engine& e, Status* s) {
     s->roll = e.roll_slice;
     s->tape = e.tape >> 16;
     s->brk = e.b;
+    s->moving = e.bc_mv;
 }
 
 // the filter (LOAF BREAKER's DJ filter and its FILTER pad): its place glides each block, to BRK FLT's knob (~80 ms, as
@@ -1125,6 +1205,7 @@ static inline u32 speed_now(Engine& e) {                  // the speed of a fram
     if (e.roll_slice >= 0 && e.p.ps[PS_ROLL_PITCH])     // the roll's pitch, a step a repeat (held to 3 octaves)
         semis += clampi((i32)e.roll_n * e.p.ps[PS_ROLL_PITCH], -36, 36) * 256;
     if (((e.pads_now >> PAD_FRZ) & 1u) && e.p.ps[PS_FRZ_PITCH]) semis += e.p.ps[PS_FRZ_PITCH] * 256;
+    semis += e.key_pitch * 256;           // a key's PITCH (until the loop's own sound is back)
     if (semis != e.pitch_cache_q8) {
         e.pitch_cache_q8 = semis;
         e.pitch_ratio = pitch_ratio(semis);
@@ -1187,7 +1268,11 @@ static void slow_frame(Engine& e, i32* acc, u32 tape_dec, u32 tape_inc, i32 half
     if (e.key_slice >= 0 && (!e.running || !suppressed(e))) {   // the key's loop: its window again
         e.key_left -= 16;
         if (e.key_left <= 0) {
-            key_begin(e, e.key_slice);
+            key_refresh(e, e.key_slice);  // (the settings as they are now: a one shot turned back to a loop loops again)
+            if (e.key_mode != KEY_ONESHOT) {
+                ++e.key_n;
+                key_begin(e, e.key_slice);
+            }
             e.key_left += (i32)((e.key_steps_q8 * (u32)(e.sl_q4 >> (e.p.half ? 3 : 4))) >> 4);
         }
     }
@@ -1289,6 +1374,13 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
         e.inc_half = e.p.half;
     }
     if (e.roll_pad >= 0) e.roll_len = (i32)(((u32)e.sl_q4 * roll_q8(e, e.roll_pad)) >> 8);   // (held: the tempo and RATE followed)
+    for (u32 k = 0; k < 2u; ++k) {        // a key's DECAY: its level down, a step every 64 frames (the voice follows)
+        Voice* vk = &e.v[k];
+        if (vk->active && vk->envf && vk->amp_to) {
+            vk->amp_to = ((vk->amp_to >> 7) * vk->envf) >> 9;
+            if (!vk->amp_to) vk->amp_step = fade_out_step(vk->amp);
+        }
+    }
     filter_block(e);
     u32 tape_dec = 0, tape_inc = 0;
     if (((e.pads_now >> PAD_VNL) & 1u) || e.tape < ONE24) {

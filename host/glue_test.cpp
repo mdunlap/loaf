@@ -289,9 +289,10 @@ int main(int argc, char** argv) {
     }
 
     advance(0.2);                                            // the frames decode the bank
-    printf("settings: %s, pattern %u, chaos %u, BRK FLT %d, HALF %u, slots %u %u %u %u %u %u %u %u, slot %u; FLT TARGET %d RESO %d\n",
+    printf("settings: %s, pattern %u, chaos %u, BRK FLT %d, HALF %u, slots %u %u %u %u %u %u %u %u, slot %u; FLT TARGET %d RESO %d; SHRED %08x; keys of TAPE 140: %08x %08x\n",
            breaks[ui.sel].name, ui.p.pattern, ui.p.chaos, ui.p.filter, ui.p.half, ui.slots[0], ui.slots[1], ui.slots[2], ui.slots[3],
-           ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO]);
+           ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.shred,
+           find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][4] : 0u, find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][7] : 0u);
     if (getenv("LOAF_OLD_FILE")) return 0;
     // no run(ON): loaf chosen and on, but its screen not entered since the start (the base says run(ON) only there)
     advance(2.0);
@@ -346,6 +347,50 @@ int main(int argc, char** argv) {
     printf("held pads: FLT TARGET %d RESO %d SPEED %d; R16 RATE %d DECAY %d PITCH %d; REV latched %u; BRK FLT %d (was %d)\n",
            ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.ps[PS_FLT_SPEED], ui.p.ps[PS_ROLL_DIV1], ui.p.ps[PS_ROLL_DECAY],
            ui.p.ps[PS_ROLL_PITCH], (pad_latch >> PAD_REV) & 1u, ui.p.filter, filter_was);
+    // a white key held: K1-K4 its loop, for the break playing; SEL puts it back
+    key_event(7, 1);                                         // the fifth white key (slice 5) held
+    advance(0.05);
+    turn(0, 2);                                              // LENGTH: two longer (1 slice, 3/16 ... -> 2 slices)
+    turn(1, -3);                                             // PITCH -3
+    turn(2, 1);                                              // MODE: PING-PONG
+    turn(3, 4);                                              // DECAY 64 ms
+    advance(0.4);
+    shot("page_key_held", 0);
+    {
+        u32 kb = keys_break(), w = keysets[kb][4];
+        printf("key 5 of %s: LENGTH %u PITCH %d MODE %u DECAY %u (the engine's: %08x)\n", breaks[kb].name, ks_len(w), ks_pitch(w),
+               ks_mode(w), ks_decay(w), params.keys[4]);
+    }
+    key_event(12, 1);                                        // another white key held too (slice 8): it takes the knobs
+    turn(1, 2);
+    key_event(12, 0);
+    button(K_SHIFT, 1);                                      // SEL with slice 5 held (focus back on it): its loop reset
+    button(K_SHIFT, 0);
+    advance(0.05);
+    printf("after SEL: key 5 %08x, key 8 %08x\n", keysets[keys_break()][4], keysets[keys_break()][7]);
+    key_event(7, 0);
+    turn(1, 2);                                              // no key held: the page's knob again
+    advance(0.1);
+    // SHRED: T1 three times, its knobs; SEL + RND fires the move
+    press(K_T1);
+    press(K_T1);
+    advance(0.05);                                           // (the page turned before the knobs are)
+    turn(0, 1);                                              // MOVE: DRILL BURST
+    turn(3, 1);                                              // WHERE: BAR START
+    advance(0.1);
+    shot("page_shred", 0);
+    key_event(20, 1, 0, 1);                                  // SEL + RND: SHR, held
+    turn(2, 1);                                              // LENGTH 1/4 BAR while held
+    advance(0.2);
+    shot("page_shr_held", 0);
+    key_event(20, 0, 0, 1);
+    u32 moving = 0;
+    for (int q = 0; q < 300; ++q) {
+        advance(0.005);
+        moving += st_moving;
+    }
+    printf("SHRED %08x fired %u, a move heard in %u of 300 looks\n", ui.p.shred, ui.p.shred_fire, moving);
+    press(K_T1);                                             // back to PERFORM
     key_event(8, 1);                                         // REV held again: LATCH off
     turn(3, -1);
     key_event(8, 0);

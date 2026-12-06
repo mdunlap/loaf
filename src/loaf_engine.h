@@ -63,6 +63,24 @@ enum {
 enum { ROLL_DIVS = 11 };
 void padset_defaults(i32* ps);
 
+// a white key's own loop (LOAF BREAKER's keyset), held and tuned with K1-K4: LENGTH (KEY_LENS), PITCH, MODE, DECAY;
+// a word a key, 0 the defaults (one slice, no pitch, LOOP, no decay)
+enum { KEY_LOOP, KEY_PINGPONG, KEY_REVERSE, KEY_ONESHOT, KEY_MODES, KEY_LENS = 11, KEY_DECAYS = 16, KEYS = 16 };
+static inline u32 ks_len(u32 w) { u32 l = (w & 15u) ^ 3u; return l < (u32)KEY_LENS ? l : 3u; }   // 0..10: 3 one slice
+static inline i32 ks_pitch(u32 w) { return (i32)((w >> 8) & 255u) - 128 == -128 ? 0 : (i32)((w >> 8) & 255u) - 128; }
+static inline u32 ks_mode(u32 w) { u32 m = (w >> 24) & 3u; return m; }
+static inline u32 ks_decay(u32 w) { return (w >> 16) & 15u; }
+static inline u32 ks_pack(u32 len, i32 pitch, u32 mode, u32 decay) {
+    return ((len ^ 3u) & 15u) | (pitch ? (u32)(pitch + 128) << 8 : 0u) | (decay & 15u) << 16 | (mode & 3u) << 24;
+}
+
+// SHRED's moves (LOAF BREAKER's HOME › SHRED): a breakcore move over a bar's last 16ths
+enum { MOVES = 8, MV_EVERY_OFF = 7 };
+static inline u32 shred_where(u32 sh) { u32 w = (sh >> 24) & 3u; return w == 3u ? 0u : w; }   // (no % 3: a runtime call)
+static inline u32 shred_pack(u32 move, u32 every, u32 length, u32 where) {
+    return (move & 255u) | (every & 255u) << 8 | (length & 3u) << 16 | (where & 3u) << 24;
+}
+
 // the settings, as the page sets them
 struct Params {
     u32 pattern;     // 0 .. PATTERNS - 1
@@ -75,6 +93,9 @@ struct Params {
     u32 level;       // 0..100
     u32 half;        // 1: HALF TIME, the break at half the tempo (LOAF BREAKER's BREAK TIME HALF)
     i32 ps[PS_N];    // the pads' settings
+    u32 keys[KEYS];  // the white keys' own loops (ks_*), for the break playing
+    u32 shred;       // shred_pack: MOVE (0 off, 1..MOVES), EVERY (0 by key, 1..5 every 1..16 bars, 6 random), LENGTH, WHERE
+    u32 shred_fire;  // a count: one more, a move at this bar's end (or the next)
 };
 void copy_params(Params* to, const Params* from);   // word by word (no memcpy is linked)
 
@@ -90,6 +111,7 @@ struct Status {
     i32 roll;        // the slice a roll repeats, -1 none
     u32 tape;        // the tape's speed, 0..256
     const Break* brk;
+    u32 moving;      // 1: a SHRED move plays this 16th
 };
 
 struct Voice {
@@ -101,6 +123,7 @@ struct Voice {
     u32 amp, amp_to, amp_step;   // Q22
     u32 frac;                // Q24 position's low 12 bits
     u8 active, loop, wrap, spare;
+    u32 envf;                // a key's DECAY: amp_to times this (Q16) every 64 frames, 0 none
 };
 
 struct Prog {                // a BRK SEQ pattern: KICK SNARE HAT LOOP lanes, the FX row
@@ -164,6 +187,11 @@ struct Engine {
     i32 f_seen_pos, f_seen_q;
     u32 rev_q14, half_q14;   // REV's and HLF's speeds, Q14
     u32 roll_gain;           // Q22: the roll's next repeat's level
+    u32 key_n;               // the key's repeats (PING-PONG, ONE SHOT)
+    i32 key_pitch;           // its PITCH, semitones, until the loop's own sound comes back
+    u32 key_mode, key_envf;
+    u32 bc_from, bc_seen;    // SHRED: the move playing's first 16th (0xffffffff none), the fires seen
+    u32 bc_mv;               // 1: this 16th is a move's
     u32 level_q15;
     u32 kill, kill_amp;      // KILL: the break silent (Q15 fade), the clock running on
     // counters
