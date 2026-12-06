@@ -8,7 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OF="${OPEN_FIELD:-$HOME/open-field-work/open-field}"
 LB="${LOAF_BREAKER:-$HOME/open-field-work/loaf-breaker}"
-VERSION="${LOAF_VERSION:-9}"
+VERSION="${LOAF_VERSION:-10}"
 BREAKS_VERSION="${LOAF_BREAKS_VERSION:-2}"   # the packs of breaks: their content, not loaf's code
 KICKS_VERSION="${LOAF_KICKS_VERSION:-1}"     # loaf kicks.pack: its content
 CYCLES="${LOAF_CYCLES:-14000}"        # the master input stage, which plays the break

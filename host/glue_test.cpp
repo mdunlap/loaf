@@ -297,6 +297,10 @@ int main(int argc, char** argv) {
            ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.shred,
            find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][4] : 0u, find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][7] : 0u);
     if (getenv("LOAF_OLD_FILE")) {
+        u32 on = 0;
+        for (u32 i = 0; i < (u32)MY_N; ++i) on += ui.my[i].on;
+        printf("MY read: %u holding steps; MY 1 K %08x S %08x %08x HAT %u steps, FX %02x %02x\n", on, ui.my[0].bits[0][0],
+               ui.my[0].bits[1][0], ui.my[0].bits[1][1], ui.my[0].len[2], ui.my[0].fx[0], ui.my[0].fx[20]);
         printf("kick read: %s, PATTERN %u, DRIVE %u, LEVEL %u, DUCK %u, KIL %u\n", kick_count() ? kick_name(ui.kpre) : "-", ui.kpat, ui.kdrive,
                ui.klevel, ui.kduck, kick_kill);
         return 0;
@@ -458,6 +462,63 @@ int main(int argc, char** argv) {
     press(K_T2);                                             // SEQ: BRK SEQ's page
     advance(0.6);
     shot("page_brkseq", 0);
+    {                                                        // T2 again: STEP, an edit making the pattern MY 1
+        u32 was = ui.p.pattern, slot = ui.slot_now;
+        press(K_T2);
+        advance(0.05);
+        printf("STEP: page %u (STEP %u), pattern %s, step_mode %u\n", ui.page, (u32)PG_STEP, pattern_name(ui.p.pattern), step_mode);
+        u32 k0 = ui.p.pattern >= (u32)PAT_MY ? 0u : eng.prog.bits[0][0];
+        u32 org = eng.pat_org;
+        key_event(0, 1);                                     // white key 1: the half bar's first step, KICK
+        key_event(0, 0);
+        advance(0.05);
+        printf("STEP: white key 1 made %s of %s (slot %u now %s), its K steps %08x (were %08x), the stage's %s %08x, place kept %u\n",
+               pattern_name(ui.p.pattern), pattern_name(was), slot + 1, slot < 8u ? pattern_name(ui.slots[slot]) : "-",
+               ui.my[0].bits[0][0], k0, pattern_name(eng.p_pattern_built), eng.prog.bits[0][0], eng.pat_org == org);
+        press(K_DROP);                                       // the SNARE lane
+        advance(0.05);
+        turn(0, 2);                                          // TEMPLATE: two patterns on with a snare
+        advance(0.05);
+        printf("STEP: lane %s, TEMPLATE %s: %u hits of %u, %08x %08x\n", LANE_NAME[ui.lane], pattern_name(ui.tmpl[1]),
+               lane_hits(&ui.my[0], 1), lane_len(&ui.my[0], 1), ui.my[0].bits[1][0], ui.my[0].bits[1][1]);
+        turn(2, 3);                                          // SHIFT +3
+        advance(0.05);
+        printf("STEP: SHIFT %d: %08x %08x\n", ui.shifted[1], ui.my[0].bits[1][0], ui.my[0].bits[1][1]);
+        press(K_DROP);                                       // HAT: LENGTH 16, HITS 5 (a turn a frame, as a hand)
+        advance(0.05);
+        turn(0, 1, 1);                                       // SEL + K1 LENGTH: 32 -> 64, then 16
+        advance(0.05);
+        printf("STEP: HAT LENGTH %u\n", lane_len(&ui.my[0], 2));
+        turn(0, -2, 1);
+        advance(0.05);
+        turn(1, 50);
+        advance(0.05);
+        turn(1, -50);
+        advance(0.05);
+        turn(1, 5);
+        advance(0.05);
+        printf("STEP: HAT LENGTH %u, HITS %u: %08x\n", lane_len(&ui.my[0], 2), lane_hits(&ui.my[0], 2), ui.my[0].bits[2][0]);
+        press(K_DROP);
+        press(K_DROP);                                       // FX: ROLL 1/32 on 4 steps (lane and knobs in one frame)
+        turn(2, 2, 1);
+        turn(1, 4);
+        turn(3, 20);                                         // the cursor to step 21, its click: on
+        click(3);
+        press(K_LEFT);                                       // the half bar before: step 13
+        key_event(2, 1);                                     // white key 2: step 10
+        key_event(2, 0);
+        advance(0.05);
+        printf("STEP: FX %s, %u hits, cursor %u; FX row:", FX_NAME[ui.fxsel], lane_hits(&ui.my[0], 4), ui.cur + 1);
+        for (u32 q = 0; q < lane_len(&ui.my[0], 4); ++q) printf(" %02x", ui.my[0].fx[q]);
+        u32 same = 1;
+        for (u32 l = 0; l < 4u; ++l) same &= eng.prog.bits[l][0] == ui.my[0].bits[l][0] && eng.prog.bits[l][1] == ui.my[0].bits[l][1];
+        for (u32 q = 0; q < 64u; ++q) same &= eng.prog.fx[q] == ui.my[0].fx[q];
+        printf("\nSTEP: the stage plays the edits: %s\n", same ? "yes" : "NO");
+        advance(0.5);
+        shot("page_step", 0);
+        press(K_T2);                                         // back to BRK SEQ
+        advance(0.05);
+    }
     for (int k = 0; k < 6; ++k) press(K_DROP);               // six breaks on at once: decoded as they are needed, the last at the bar
     advance(0.05);
     printf("picked %s, playing %s, %u decoded so far\n", breaks[ui.sel].name, st_break < nbreaks ? breaks[st_break].name : "-", decoded);

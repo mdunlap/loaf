@@ -25,8 +25,9 @@ enum { SR = 44100, MAX_SLICES = 32, MAX_LOOP = 64 };
 enum { PAD_R8, PAD_R16, PAD_R32, PAD_REV, PAD_FRZ, PAD_HLF, PAD_VNL, PAD_GAT, PAD_RND, PAD_FLT, PADS };
 enum { ROLE_KICK, ROLE_SNARE, ROLE_HAT, ROLE_PERC };
 
-// the patterns: 0 the break as it is, then BRK SEQ's twelve presets, its fourteen newer ones, SHRED's fourteen schemes
-enum { PAT_BREAK = 0, PAT_PRE = 1, PAT_NEW = 13, PAT_SCH = 27, PATTERNS = 41 };
+// the patterns: 0 the break as it is, then BRK SEQ's twelve presets, its fourteen newer ones, SHRED's fourteen schemes,
+// then the sixteen of one's own (MY 1-16, LOAF BREAKER's BP1-BP16: made on SEQ › STEP, the page's, Params.my)
+enum { PAT_BREAK = 0, PAT_PRE = 1, PAT_NEW = 13, PAT_SCH = 27, PAT_MY = 41, MY_N = 16, PATTERNS = PAT_MY + MY_N };
 
 // a break in memory: mono 16-bit PCM at its own rate, its tempo, its slices' starts (slice[nslices] = len) and each
 // slice's roles (a bit a role, ROLE_*)
@@ -99,6 +100,17 @@ static inline u32 shred_pack(u32 move, u32 every, u32 length, u32 where) {
     return (move & 255u) | (every & 255u) << 8 | (length & 3u) << 16 | (where & 3u) << 24;
 }
 
+struct Prog {                // a BRK SEQ pattern: KICK SNARE HAT LOOP lanes, the FX row
+    u32 bits[4][2];
+    u8 len[4];               // steps a lane, 1..64
+    u8 rate[4];
+    u8 fx[64];
+    u8 fxlen, vary, gaps, pick;
+    u8 on, spare[3];
+};
+void copy_prog(Prog* to, const Prog* from);   // field by field (no memcpy is linked); on worked out again
+void pattern_prog(Prog& g, u32 pat);           // a built-in pattern's lanes (a MY pattern, or BREAK: empty, 32 steps)
+
 // the settings, as the page sets them
 struct Params {
     u32 pattern;     // 0 .. PATTERNS - 1
@@ -120,6 +132,9 @@ struct Params {
     u32 kick_level;        // 0..100
     u32 kick_duck;         // 0..100: how far the break goes down under each kick
     u32 kick_hits;         // a count: one more, a kick now (the page's audition)
+    Prog my;               // pattern (when a MY one): its lanes, as the page has them
+    u32 my_seq;            // a count: one more, my changed (an edit: heard at once, the pattern's place kept)
+    u32 my_take;           // a count: one more, pattern is a copy of what plays just made (in at once, not at the bar)
 };
 void copy_params(Params* to, const Params* from);   // word by word (no memcpy is linked)
 
@@ -150,21 +165,13 @@ struct Voice {
     u32 envf;                // a key's DECAY: amp_to times this (Q16) every 64 frames, 0 none
 };
 
-struct Prog {                // a BRK SEQ pattern: KICK SNARE HAT LOOP lanes, the FX row
-    u32 bits[4][2];
-    u8 len[4];               // steps a lane, 1..64
-    u8 rate[4];
-    u8 fx[64];
-    u8 fxlen, vary, gaps, pick;
-    u8 on, spare[3];
-};
-
 struct Engine {
     const Break* b;
     const Break* pending;
     Params p;
     u32 p_pattern_built;
     u32 pattern_pending;     // a pattern asked while the loop runs: in at the next bar line, 0xffffffff none
+    u32 my_seq_built, my_take_seen;
     Prog prog;
     // the clock
     u32 running;

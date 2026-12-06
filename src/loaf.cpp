@@ -70,9 +70,12 @@ enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
 enum { EV_KEY = 1, EV_BREAK = 2, EV_RUN = 3 };
 // the settings file: version 2's 24 words, the pads' settings from word 20 (version 3), SHRED in word 44 and from word
-// 48 the white keys' loops of the breaks that have some, a record each: the name (3 words), 16 keys (version 4)
-enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 5, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KICK = 45, FILE_KEYS = 48,
-       KEY_RECORD = 3 + 16, KEY_RECORDS = 40, FILE_WORDS = FILE_KEYS + 1 + KEY_RECORDS * KEY_RECORD };
+// 48 the white keys' loops of the breaks that have some, a record each: the name (3 words), 16 keys (version 4); the
+// kick in words 45-47 (version 5); after the keys' records' room MY 1-16, 28 words each (version 6, written when one
+// holds steps)
+enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 6, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KICK = 45, FILE_KEYS = 48,
+       KEY_RECORD = 3 + 16, KEY_RECORDS = 40, FILE_MY = FILE_KEYS + 1 + KEY_RECORDS * KEY_RECORD, MY_RECORD = 28,
+       FILE_WORDS = FILE_MY + MY_N * MY_RECORD };
 static_assert(FILE_PS + PS_N <= FILE_SHRED, "the pads' settings fit the file");
 enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
 // the unit's keys as the firmware numbers them (the base's header: 0 help, 6-9 T1-T4, 54-57 the knobs' clicks; the
@@ -80,8 +83,9 @@ enum { KNOB_CLICK = 54, SETTLE_MS = 1500 };
 // octave keys, 38 shift, the sound slots 1-8 below)
 enum { K_SHIFT = 38, K_HELP = 0, K_T1 = 6, K_T2 = 7, K_T3 = 8, K_T4 = 9, K_LIFT = 10, K_DROP = 11, K_CUT = 12, K_REC = 33, K_PLAY = 34,
        K_STOP = 35, K_LEFT = 36, K_RIGHT = 37 };
-// the pages, as LOAF BREAKER's domains: T1 HOME (PERFORM, then CHAOS), T2 SEQ (BRK SEQ), T3 EDIT (the break), T4 LFO (MIX)
-enum { PG_PERFORM, PG_CHAOS, PG_SHRED, PG_BRKSEQ, PG_KICK, PG_BREAK, PG_MIX, PAGES };
+// the pages, as LOAF BREAKER's domains: T1 HOME (PERFORM, CHAOS, SHRED), T2 SEQ (BRK SEQ, STEP), T3 EDIT (the kick,
+// the break), T4 LFO (MIX)
+enum { PG_PERFORM, PG_CHAOS, PG_SHRED, PG_BRKSEQ, PG_STEP, PG_KICK, PG_BREAK, PG_MIX, PAGES };
 // the SEL layer of the black keys (shift held): LOAF BREAKER's CHS, KBR, BTM, BSQ and the pads' LATCHes
 enum { SL_CHS, SL_KBR, SL_BTM, SL_LATCH, SL_BSQ, SL_SHR, SL_KIL };
 // (RND's own LATCH is its held K4: SEL + RND is SHR, SHRED's move, as LOAF BREAKER's black key SHR)
@@ -116,6 +120,8 @@ static volatile u32 white_held, focus_white;              // the white keys held
 static volatile u32 key_turned[KEYS * 4];                 // the held white key's knobs' detents, by slice and knob
 static volatile u32 key_resets;                           // SEL with a white key held: its loop back to the defaults
 static volatile u32 shr_down, shr_turned[4];              // SEL + RND held (SHR): K1-K4 SHRED's settings
+static volatile u32 step_mode, step_keys[8];              // SEQ › STEP on show: white keys 1-8 its half bar's steps
+static u32 frames_seen;                                   // (the frame function's count)
 static volatile u32 kick_kill;                            // KIL (SEL + REV): the kicks quiet
 static u8 white_slice_of[24] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
                                 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -211,6 +217,10 @@ extern "C" int loaf_key(const Op1fKey* e) {
             pad_mask &= ~bit;
         }
         op1f_unmask(was);
+        return 1;
+    }
+    if (step_mode && (down || white_slice_of[e->key] == 0xffu)) {   // SEQ › STEP: white keys 1-8 its steps, 9-14 none
+        if (down && m < 8u) step_keys[m] = step_keys[m] + 1u;           // (a key held from before still lets go)
         return 1;
     }
     // shift (SEL) + a white key: slices 15 and on (the white keys hold 14; LOAF BREAKER's breaks have 16)
@@ -553,6 +563,10 @@ static struct {
     KickJob kjob;
     u32 ask_brk;                                          // the break picked goes to the stage once it is decoded
     Params p;
+    Prog my[MY_N];                                        // MY 1-16, one's own patterns (SEQ › STEP)
+    u32 lane, cur, fxsel, my_full, seen_step_keys[8];     // STEP: its lane (K S H L FX), the cursor's step, the FX put
+    u32 tmpl[5];                                          // each lane's TEMPLATE last (a pattern; 0 none since)
+    i32 shifted[5];                                       // each lane's SHIFT since its TEMPLATE or HITS
     u32 seen_turn[8], seen_click[4];
     u32 changed_at, dirty, writes;
     u32 file[FILE_WORDS];
@@ -759,6 +773,7 @@ static u32 find_break(const char* name) {
 }
 
 static void publish() {
+    if (ui.p.pattern >= (u32)PAT_MY && ui.p.pattern < (u32)PATTERNS) copy_prog(&ui.p.my, &ui.my[ui.p.pattern - PAT_MY]);
     u32 was = op1f_mask();
     copy_params(&params, &ui.p);
     params_seq = params_seq + 1u;
@@ -791,6 +806,7 @@ static void defaults() {
     for (u32 i = 0; i < (u32)SLOTS; ++i) ui.slots[i] = SLOT_FIRST[i];
     ui.slot_now = 0;
     ui.chaos_back = 40;
+    ui.fxsel = 6;                                         // (STEP's FX: ROLL 1/16)
     u32 a = find_break("AMEN10 135");                     // LOAF BREAKER's first
     ui.sel = a < nbreaks ? a : 0u;
 }
@@ -855,6 +871,26 @@ static void load() {
                 for (u32 k = 0; k < (u32)KEYS; ++k) keysets[bi][k] = ui.file[at + 3u + k];
         }
     }
+    if (ui.file[1] >= 6u && got >= (int)FILE_WORDS * 4) {   // version 6: MY 1-16
+        for (u32 i = 0; i < (u32)MY_N; ++i) {
+            const u32* w = &ui.file[FILE_MY + i * (u32)MY_RECORD];
+            Prog* g = &ui.my[i];
+            for (u32 l = 0; l < 4u; ++l) {
+                g->bits[l][0] = w[l * 2u];
+                g->bits[l][1] = w[l * 2u + 1u];
+                u32 n = (w[8] >> (8u * l)) & 255u, r = (w[9] >> (8u * l)) & 255u;
+                g->len[l] = (u8)(n <= 64u ? n : 32u);
+                g->rate[l] = (u8)(r <= 7u ? r : 0u);
+            }
+            for (u32 q = 0; q < 64u; ++q) g->fx[q] = (u8)(w[10u + (q >> 2)] >> (8u * (q & 3u)));
+            u32 fl = w[26] & 255u, va = (w[26] >> 8) & 255u, pk = (w[26] >> 24) & 255u;
+            g->fxlen = (u8)(fl <= 64u ? fl : 32u);
+            g->vary = (u8)(va <= 100u ? va : 0u);
+            g->gaps = (u8)((w[26] >> 16) & 1u);
+            g->pick = (u8)(pk <= 3u ? pk : 1u);
+            copy_prog(g, g);                              // (its on, worked out)
+        }
+    }
     op1f_log(3, LOG_FILE, 31, "loaf: settings read: %s, pattern %s, chaos %u", breaks[ui.sel].name, pattern_name(ui.p.pattern),
              ui.p.chaos);
 }
@@ -894,6 +930,23 @@ static void save(u32 disk) {
     }
     ui.file[FILE_KEYS] = n;
     u32 bytes = (FILE_KEYS + 1u + n * (u32)KEY_RECORD) * 4u;   // (only the records used)
+    u32 mine = 0;
+    for (u32 i = 0; i < (u32)MY_N; ++i) mine |= ui.my[i].on;
+    if (mine) {                                           // MY 1-16, when one holds steps
+        for (u32 i = 0; i < (u32)MY_N; ++i) {
+            u32* w = &ui.file[FILE_MY + i * (u32)MY_RECORD];
+            const Prog* g = &ui.my[i];
+            for (u32 l = 0; l < 4u; ++l) {
+                w[l * 2u] = g->bits[l][0];
+                w[l * 2u + 1u] = g->bits[l][1];
+                w[8] |= (u32)g->len[l] << (8u * l);
+                w[9] |= (u32)g->rate[l] << (8u * l);
+            }
+            for (u32 q = 0; q < 64u; ++q) w[10u + (q >> 2)] |= (u32)g->fx[q] << (8u * (q & 3u));
+            w[26] = (u32)g->fxlen | (u32)g->vary << 8 | (u32)g->gaps << 16 | (u32)g->pick << 24;
+        }
+        bytes = (u32)FILE_WORDS * 4u;
+    }
     int got = op1f_write(&op1f_card_loaf, FOLDER, SAVED, ui.file, bytes);
     ui.dirty = 0;
     if (got == (int)bytes) ++ui.writes;
@@ -909,7 +962,9 @@ enum { P_NONE, P_BREAK, P_PATTERN, P_CHAOS, P_ROLLS, P_SEED, P_FILTER, P_PITCH, 
        // SHRED (HOME's third tab, SHR held), a white key held (its loop)
        P_MOVE, P_EVERY, P_SLEN, P_WHERE, P_KLEN, P_KPITCH, P_KMODE, P_KDECAY,
        // the kick (EDIT's first page)
-       P_KPRESET, P_KPATTERN, P_KDRIVE, P_KLEVEL, P_KTUNE, P_KLENGTH, P_KTONE, P_KDUCK };
+       P_KPRESET, P_KPATTERN, P_KDRIVE, P_KLEVEL, P_KTUNE, P_KLENGTH, P_KTONE, P_KDUCK,
+       // SEQ › STEP: a lane of one's own pattern
+       P_TMPL, P_HITS, P_SHIFT, P_CURSOR, P_LLEN, P_LRATE, P_FXKIND, P_VARY };
 static const char* const KPAT_NAME[KICK_PATTERNS] = {"OFF", "4/4", "4/4 PUSH", "BREAK", "2-STEP", "HALF", "8THS", "16THS"};
 static const char* const KLEN_NAME[KICK_LENS] = {"FULL", "80 MS", "120 MS", "180 MS", "250 MS", "350 MS", "500 MS", "700 MS", "1 S"};
 static const char* const MOVE_NAME[MOVES + 1] = {"OFF", "SNARE RUSH", "DRILL BURST", "REVERSE", "TAPE STOP", "SLICE LOOP",
@@ -945,11 +1000,13 @@ static const u8 PAGE_KNOBS[PAGES][2][4] = {
     {{P_CHAOS, P_ROLLS, P_SEED, P_PATTERN}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},       // HOME › CHAOS
     {{P_MOVE, P_EVERY, P_SLEN, P_WHERE}, {P_PITCH, P_GATE, P_PATTERN, P_LEVEL}},       // HOME › SHRED
     {{P_PATTERN, P_HALF, P_CHAOS, P_FILTER}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},     // SEQ › BRK SEQ
+    {{P_TMPL, P_HITS, P_SHIFT, P_CURSOR}, {P_LLEN, P_LRATE, P_FXKIND, P_VARY}},        // SEQ › STEP
     {{P_KPRESET, P_KPATTERN, P_KDRIVE, P_KLEVEL}, {P_KTUNE, P_KLENGTH, P_KTONE, P_KDUCK}},   // EDIT › KICK
     {{P_PITCH, P_GATE, P_LEVEL, P_BREAK}, {P_PITCH, P_GATE, P_HALF, P_LEVEL}},         // EDIT › BREAK
     {{P_LEVEL, P_FILTER, P_RESO, P_HALF}, {P_PITCH, P_GATE, P_ROLLS, P_LEVEL}},        // LFO › MIX
 };
-static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "HOME SHRED", "SEQ BRK SEQ", "EDIT KICK", "EDIT BREAK", "LFO MIX"};
+static const char* const PAGE_NAME[PAGES] = {"HOME PERFORM", "HOME CHAOS", "HOME SHRED", "SEQ BRK SEQ", "SEQ STEP", "EDIT KICK",
+                                            "EDIT BREAK", "LFO MIX"};
 
 static u32 step_break(i32 d) {                            // the break d places on by tempo; 1 when it moved
     u32 at = 0;
@@ -958,6 +1015,170 @@ static u32 step_break(i32 d) {                            // the break d places 
     if (order[s2] == ui.sel) return 0;
     ui.sel = order[s2];
     return 1;
+}
+
+// ---------------------------------------------------------------- SEQ › STEP: the lanes of one's own pattern
+// LOAF BREAKER's BRK SEQ editor (its BP1-BP16, here MY 1-16). A lane (K S H L, the FX row) picked with lift / drop;
+// K1 TEMPLATE: the same lane of a built-in pattern, K2 HITS: that many spread evenly (its click: none), K3 SHIFT: the
+// lane a 16th later or earlier, K4 the cursor's STEP (its click: on / off); with SEL LENGTH, RATE, the FX row's
+// effect, VARY. White keys 1-8 the half bar the cursor is in, the arrows the half bar before / after. An edit of a
+// pattern not one's own makes it MY n first (the first holding no steps), in at once and kept in the slot picked last
+enum { LANE_FX = 4, LANES = 5, FX_KINDS = 18, LLENS = 18 };
+static const char* const LANE_NAME[LANES] = {"KICK", "SNARE", "HAT", "LOOP", "FX"};
+static const char* const FX_NAME[FX_KINDS] = {"REVERSE", "ROLL 1/4", "ROLL 3/16", "ROLL 1/8", "ROLL 3/32", "ROLL 1/8T",
+                                              "ROLL 1/16", "ROLL 1/16T", "ROLL 1/32", "ROLL 1/64", "RISE", "RUSH", "DIVE",
+                                              "OCT DOWN", "OCT UP", "CUT", "REST", "STOP"};
+static const u8 FX_V[FX_KINDS] = {0x80, 1 << 3, 2 << 3, 3 << 3, 4 << 3, 5 << 3, 6 << 3, 7 << 3, 8 << 3, 9 << 3, 10 << 3,
+                                  11 << 3, 12 << 3, 13 << 3, 14 << 3, 15 << 3, 6, 7};   // (the engine's FX row bytes)
+static const char* const LRATE_NAME[8] = {"1/16", "1/8", "1/4", "1/16 X2", "1/16 X3", "1/16 X4", "1/8 X2", "1/8 X3"};
+static const u8 LLEN[LLENS] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 32, 64};
+static Prog step_view;                                    // a built-in pattern's lanes, to show
+
+static const Prog* step_shown() {                         // what STEP shows: MY n, else the pattern playing as it is
+    u32 p = ui.p.pattern;
+    if (p >= (u32)PAT_MY && p < (u32)PATTERNS) return &ui.my[p - PAT_MY];
+    pattern_prog(step_view, p);
+    return &step_view;
+}
+static u32 lane_len(const Prog* g, u32 l) {
+    u32 n = l < 4u ? g->len[l] : g->fxlen;
+    return n ? (n > 64u ? 64u : n) : 16u;
+}
+static u32 lane_raw(const Prog* g, u32 l, u32 s) {      // a step: on (1) / off, the FX row's its byte
+    return l < 4u ? (g->bits[l][(s >> 5) & 1u] >> (s & 31u)) & 1u : g->fx[s & 63u];
+}
+static void lane_set(Prog* g, u32 l, u32 s, u32 v) {
+    if (l >= 4u) g->fx[s & 63u] = (u8)v;
+    else if (v) g->bits[l][(s >> 5) & 1u] |= 1u << (s & 31u);
+    else g->bits[l][(s >> 5) & 1u] &= ~(1u << (s & 31u));
+}
+static u32 lane_on(u32 l) { return l < 4u ? 1u : FX_V[ui.fxsel < (u32)FX_KINDS ? ui.fxsel : 0u]; }   // a step put down
+static u32 lane_hits(const Prog* g, u32 l) {
+    u32 n = lane_len(g, l), h = 0;
+    for (u32 s = 0; s < n; ++s) h += lane_raw(g, l, s) != 0u;
+    return h;
+}
+static u32 step_window(u32 n) { return n <= 8u ? 0u : ui.cur & ~7u; }   // the half bar the white keys play
+
+static u32 my_free() {                                    // the first MY holding no steps, MY_N none
+    u32 n = 0;
+    while (n < (u32)MY_N && ui.my[n].on) ++n;
+    return n;
+}
+
+static Prog* my_edit() {                                  // the pattern an edit goes to (0: all sixteen hold steps)
+    u32 p = ui.p.pattern;
+    if (p >= (u32)PAT_MY && p < (u32)PATTERNS) return &ui.my[p - PAT_MY];
+    u32 n = my_free();
+    if (n >= (u32)MY_N) {
+        ui.my_full = frames_seen | 1u;
+        return 0;
+    }
+    Prog* g = &ui.my[n];
+    pattern_prog(*g, p);                                  // what plays, copied (BREAK: empty, 32 steps a lane)
+    ui.p.pattern = (u32)PAT_MY + n;
+    ui.p.my_take = ui.p.my_take + 1u;                     // (in at once: it is what plays)
+    if (ui.slot_now < (u32)SLOTS) ui.slots[ui.slot_now] = ui.p.pattern;
+    for (u32 l = 0; l < (u32)LANES; ++l) ui.shifted[l] = 0;
+    return g;
+}
+
+static void my_changed(Prog* g) {                         // an edit made: its on again, to the stage at once
+    copy_prog(g, g);
+    ui.p.my_seq = ui.p.my_seq + 1u;
+}
+
+static void step_toggle(u32 s) {                          // a white key, the STEP click: the step on / off
+    u32 l = ui.lane;
+    if (s >= lane_len(step_shown(), l)) return;
+    Prog* g = my_edit();
+    if (!g) return;
+    lane_set(g, l, s, lane_raw(g, l, s) ? 0u : lane_on(l));
+    ui.cur = s;
+    my_changed(g);
+}
+
+static void step_turn(u32 id, i32 d) {
+    u32 l = ui.lane < (u32)LANES ? ui.lane : 0u;
+    if (id == P_CURSOR) {
+        ui.cur = (u32)clampi((i32)ui.cur + d, 0, (i32)lane_len(step_shown(), l) - 1);
+        return;
+    }
+    if (id == P_FXKIND) {
+        ui.fxsel = (u32)clampi((i32)ui.fxsel + d, 0, FX_KINDS - 1);
+        return;
+    }
+    if (id == P_LRATE && l == (u32)LANE_FX) return;      // (the FX row has none)
+    if (id == P_TMPL) {                                   // the next built-in pattern with this lane
+        Prog t;
+        u32 at = ui.tmpl[l], found = 0;
+        for (i32 k = d < 0 ? -d : d; k > 0; --k)
+            for (u32 tries = 0; tries < (u32)PAT_MY; ++tries) {
+                at = d > 0 ? (at + 1u >= (u32)PAT_MY ? 1u : at + 1u) : (at <= 1u ? (u32)PAT_MY - 1u : at - 1u);
+                pattern_prog(t, at);
+                if (lane_hits(&t, l)) {
+                    found = 1;
+                    break;
+                }
+            }
+        if (!found) return;
+        Prog* g = my_edit();
+        if (!g) return;
+        for (u32 s = 0; s < 64u; ++s) lane_set(g, l, s, lane_raw(&t, l, s));
+        if (l < 4u) {
+            g->len[l] = t.len[l];
+            g->rate[l] = t.rate[l];
+        } else g->fxlen = t.fxlen;
+        ui.tmpl[l] = at;
+        ui.shifted[l] = 0;
+        my_changed(g);
+        return;
+    }
+    Prog* g = my_edit();
+    if (!g) return;
+    u32 n = lane_len(g, l);
+    if (id == P_HITS) {                                   // an even spread (Bresenham's: no division)
+        u32 h = (u32)clampi((i32)lane_hits(g, l) + d, 0, (i32)n), m = 0, on = lane_on(l);
+        for (u32 s = 0; s < n; ++s) {
+            lane_set(g, l, s, m < h ? on : 0u);
+            m += h;
+            if (m >= n) m -= n;
+        }
+        ui.tmpl[l] = 0;
+        ui.shifted[l] = 0;
+    } else if (id == P_SHIFT) {                           // the lane round by d 16ths
+        u8 was[64];
+        for (u32 s = 0; s < n; ++s) was[s] = (u8)lane_raw(g, l, s);
+        i32 k = d;
+        while (k < 0) k += (i32)n;
+        while (k >= (i32)n) k -= (i32)n;
+        for (u32 s = 0; s < n; ++s) {
+            u32 to = s + (u32)k;
+            if (to >= n) to -= n;
+            lane_set(g, l, to, was[s]);
+        }
+        i32 sh = ui.shifted[l] + d;
+        while (sh > (i32)(n >> 1)) sh -= (i32)n;
+        while (sh <= -(i32)((n + 1u) >> 1)) sh += (i32)n;
+        ui.shifted[l] = sh;
+    } else if (id == P_LLEN) {                            // longer: the lane again after itself
+        i32 at = 0;
+        while (at < LLENS && LLEN[at] != n) ++at;
+        u32 nn = LLEN[clampi((at < LLENS ? at : 15) + d, 0, LLENS - 1)];
+        for (u32 s = n; s < nn; ++s) {
+            u32 f = s;
+            while (f >= n) f -= n;
+            lane_set(g, l, s, lane_raw(g, l, f));
+        }
+        if (l < 4u) g->len[l] = (u8)nn;
+        else g->fxlen = (u8)nn;
+        if (ui.cur >= nn) ui.cur = nn - 1u;
+    } else if (id == P_LRATE) {
+        g->rate[l] = (u8)clampi((i32)g->rate[l] + d, 0, 7);
+    } else if (id == P_VARY) {
+        g->vary = (u8)clampi((i32)g->vary + 5 * d, 0, 100);
+    }
+    my_changed(g);
 }
 
 static u32 turn_param(u32 id, i32 d) {                    // a knob's detents; 1 when the break moved
@@ -988,6 +1209,9 @@ static u32 turn_param(u32 id, i32 d) {                    // a knob's detents; 1
     case P_TARGET: ui.p.ps[PS_FLT_TARGET] = clampi(ui.p.ps[PS_FLT_TARGET] + 2 * d, -50, 50); break;
     case P_FRESO: ui.p.ps[PS_FLT_RESO] = clampi(ui.p.ps[PS_FLT_RESO] + 5 * d, 0, 95); break;
     case P_FSPEED: ui.p.ps[PS_FLT_SPEED] = clampi(ui.p.ps[PS_FLT_SPEED] + 5 * d, 0, 100); break;
+    case P_TMPL: case P_HITS: case P_SHIFT: case P_CURSOR: case P_LLEN: case P_LRATE: case P_FXKIND: case P_VARY:
+        step_turn(id, d);
+        break;
     case P_MOVE: case P_EVERY: case P_SLEN: case P_WHERE: {
         u32 sh = ui.p.shred, mv = sh & 255u, ev = (sh >> 8) & 255u, ln = (sh >> 16) & 3u, wh = shred_where(sh);
         if (id == P_MOVE) mv = (u32)clampi((i32)mv + (d > 0 ? 1 : -1), 0, MOVES);
@@ -1060,6 +1284,25 @@ static u32 counted(volatile u32* now, u32* seen) {        // presses since the l
 
 static void knobs(u32 ms) {
     u32 changed = 0, brk = 0;
+    // lift / drop, the arrows: on STEP the lane and the half bar, first (a knob or a key in the same frame is theirs)
+    u32 lift = counted(&prev_presses, &ui.seen_prev), drop = counted(&next_presses, &ui.seen_next);
+    u32 oct_l = counted(&oct_presses[0], &ui.seen_oct[0]), oct_r = counted(&oct_presses[1], &ui.seen_oct[1]);
+    if (ui.page == PG_STEP && !ui.help) {
+        if (lift || drop) {
+            i32 l = (i32)ui.lane - (i32)lift + (i32)drop;
+            while (l < 0) l += LANES;
+            while (l >= LANES) l -= LANES;
+            ui.lane = (u32)l;
+            u32 len = lane_len(step_shown(), ui.lane);
+            if (ui.cur >= len) ui.cur = len - 1u;
+            lift = drop = 0;
+        }
+        if (oct_l || oct_r) {                             // the half bar before / after
+            u32 len = lane_len(step_shown(), ui.lane);
+            ui.cur = (u32)clampi((i32)ui.cur + 8 * ((i32)oct_r - (i32)oct_l), 0, (i32)len - 1);
+            oct_l = oct_r = 0;
+        }
+    }
     for (u32 k = 0; k < 8u; ++k) {                        // the knobs: the page's (k >= 4: with SEL)
         u32 t = turned[k];
         i32 d = (i32)(t - ui.seen_turn[k]);
@@ -1122,6 +1365,15 @@ static void knobs(u32 ms) {
         else if (id == P_PITCH) ui.p.pitch = 0;
         else if (id == P_HALF) ui.p.half ^= 1u;
         else if (id == P_BREAK) free_run = free_run ? 0u : 1u;
+        else if (id == P_CURSOR) step_toggle(ui.cur);     // STEP: the cursor's step on / off
+        else if (id == P_HITS) step_turn(P_HITS, -64);    // STEP: the lane empty
+    }
+    for (u32 k = 0; k < 8u; ++k) {                        // STEP: white keys 1-8, the half bar's steps
+        u32 n = counted(&step_keys[k], &ui.seen_step_keys[k]);
+        if (!n || ui.page != PG_STEP) continue;
+        u32 s = step_window(lane_len(step_shown(), ui.lane)) + k;
+        for (; n && n < 16u; --n) step_toggle(s);
+        changed = 1;
     }
     for (u32 i = 0; i < (u32)SLOTS; ++i) {                // 1-8: BRK SEQ's patterns, in at the next bar
         if (counted(&slot_go[i], &ui.seen_slot_go[i])) {
@@ -1168,22 +1420,21 @@ static void knobs(u32 ms) {
         } else ui.p.pattern = ui.pattern_back;
         changed = 1;
     }
-    u32 n = counted(&prev_presses, &ui.seen_prev);         // ALGORITHM: the break before, after
+    u32 n = lift, m = drop;                               // ALGORITHM: the break before, after
     if (n) {
         brk |= step_break(-(i32)n);
         changed = 1;
     }
-    n = counted(&next_presses, &ui.seen_next);
-    if (n) {
-        brk |= step_break((i32)n);
+    if (m) {
+        brk |= step_break((i32)m);
         changed = 1;
     }
     if (counted(&oct_zero, &ui.seen_oct_zero)) {          // OCT- and OCT+ together: the pitch back to 0
         ui.p.pitch = 0;
         changed = 1;
     }
-    n = counted(&oct_presses[0], &ui.seen_oct[0]);
-    u32 m = counted(&oct_presses[1], &ui.seen_oct[1]);
+    n = oct_l;
+    m = oct_r;
     if (n || m) {
         ui.p.pitch = clampi(ui.p.pitch - (i32)n + (i32)m, -24, 24);
         changed = 1;
@@ -1194,10 +1445,12 @@ static void knobs(u32 ms) {
         ui.help = 0;
         for (; n && n < 16u; --n) {                       // (each press a step, two in a frame too)
             if (t == 0) ui.page = ui.page == PG_PERFORM ? (u32)PG_CHAOS : ui.page == PG_CHAOS ? (u32)PG_SHRED : (u32)PG_PERFORM;
-            else ui.page = t == 1 ? (u32)PG_BRKSEQ : t == 2 ? (ui.page == PG_KICK ? (u32)PG_BREAK : (u32)PG_KICK) : (u32)PG_MIX;
+            else if (t == 1) ui.page = ui.page == PG_BRKSEQ ? (u32)PG_STEP : (u32)PG_BRKSEQ;
+            else ui.page = t == 2 ? (ui.page == PG_KICK ? (u32)PG_BREAK : (u32)PG_KICK) : (u32)PG_MIX;
         }
     }
     if (counted(&help_presses, &ui.seen_help)) ui.help ^= 1u;
+    step_mode = ui.page == PG_STEP && !ui.help ? 1u : 0u;
     {                                                     // the kick's PATTERN (KIL: none), LEVEL, DUCK to the engine
         u32 kp = kick_kill ? (u32)KP_OFF : ui.kpat;
         if (kp != ui.p.kick_pattern || ui.klevel != ui.p.kick_level || ui.kduck != ui.p.kick_duck) {
@@ -1218,7 +1471,6 @@ static void knobs(u32 ms) {
 // the picture of break i: each column's mean level, both ways from the middle
 // ---------------------------------------------------------------- the kick's render
 
-static u32 frames_seen;                                   // (the frame function's count)
 enum { KICK_WAVE = 0x4b494b00u };                         // (ui.wave_of: the picture is the kick's)
 static i16* kick_buf(u32 i) {                             // two places after the waveform's picture: one played, one made
     return (i16*)(ui.memory + (u32)CACHE * (u32)LOAF_PLACE_BYTES + (u32)(WAVE_W * WAVE_H * 2) + i * (u32)LOAF_KICK_ROOM * 2u);
@@ -1389,6 +1641,14 @@ static void param_text(u32 id, char* out) {
     case P_KLENGTH: put(out, 0, KLEN_NAME[ui.klen < (u32)KICK_LENS ? ui.klen : 0u]); break;
     case P_KTONE: if (ui.ktone >= 100u) put(out, 0, "OPEN"); else put_int(out, 0, (i32)ui.ktone); break;
     case P_KDUCK: if (ui.kduck) put_int(out, 0, (i32)ui.kduck); else put(out, 0, "OFF"); break;
+    case P_TMPL: put(out, 0, ui.tmpl[ui.lane] ? pattern_name(ui.tmpl[ui.lane]) : "-"); break;
+    case P_HITS: put_int(out, 0, (i32)lane_hits(step_shown(), ui.lane)); break;
+    case P_SHIFT: put_int(out, put(out, 0, ui.shifted[ui.lane] > 0 ? "+" : ""), ui.shifted[ui.lane]); break;
+    case P_CURSOR: put_int(out, put(out, put_int(out, 0, (i32)ui.cur + 1), "/"), (i32)lane_len(step_shown(), ui.lane)); break;
+    case P_LLEN: put_int(out, 0, (i32)lane_len(step_shown(), ui.lane)); break;
+    case P_LRATE: put(out, 0, ui.lane < 4u ? LRATE_NAME[step_shown()->rate[ui.lane] & 7u] : "-"); break;
+    case P_FXKIND: put(out, 0, FX_NAME[ui.fxsel < (u32)FX_KINDS ? ui.fxsel : 0u]); break;
+    case P_VARY: if (step_shown()->vary) put(out, put_int(out, 0, step_shown()->vary), "%"); else put(out, 0, "OFF"); break;
     default: break;
     }
 }
@@ -1398,8 +1658,9 @@ static const char* param_name(u32 id) {
                                     "RATE", "DECAY", "PITCH", "SPEED", "LENGTH", "PITCH", "SPEED", "STOP", "SPIN UP", "RATE", "LENGTH",
                                     "AMOUNT", "PITCH", "TARGET", "RESO", "SPEED", "LATCH",
                                     "MOVE", "EVERY", "LENGTH", "WHERE", "LENGTH", "PITCH", "MODE", "DECAY",
-                                    "KICK", "PATTERN", "DRIVE", "LEVEL", "TUNE", "LENGTH", "TONE", "DUCK"};
-    return id <= (u32)P_KDUCK ? N[id] : "";
+                                    "KICK", "PATTERN", "DRIVE", "LEVEL", "TUNE", "LENGTH", "TONE", "DUCK",
+                                    "TEMPLATE", "HITS", "SHIFT", "STEP", "LENGTH", "RATE", "FX", "VARY"};
+    return id <= (u32)P_VARY ? N[id] : "";
 }
 
 static u32 param_lit(u32 id) {
@@ -1420,6 +1681,13 @@ static u32 param_lit(u32 id) {
     case P_KLENGTH: return ui.klen != 0;
     case P_KTONE: return ui.ktone < 100u;
     case P_KDUCK: return ui.kduck != 0;
+    case P_TMPL: return ui.tmpl[ui.lane] != 0;
+    case P_HITS: return lane_hits(step_shown(), ui.lane) != 0;
+    case P_SHIFT: return ui.shifted[ui.lane] != 0;
+    case P_CURSOR: return lane_raw(step_shown(), ui.lane, ui.cur) != 0;
+    case P_LRATE: return ui.lane < 4u && step_shown()->rate[ui.lane] != 0;
+    case P_FXKIND: return ui.lane == (u32)LANE_FX;
+    case P_VARY: return step_shown()->vary != 0;
     default: return 0;
     }
 }
@@ -1478,8 +1746,8 @@ static void paint_lanes(void* c) {
 // the knobs' folder: its tabs are every page under the T key that reaches it, the page on show in front joined to the
 // folder, the same T key's other pages just behind, the other T keys' dark; a held key's, pad's or SHR's knobs are in
 // an amber folder of their own, its one tab their name
-static const char* const TAB_NAME[PAGES] = {"PERFORM", "CHAOS", "SHRED", "BRK SEQ", "KICK", "BREAK", "MIX"};
-static const u8 PAGE_T[PAGES] = {0, 0, 0, 1, 2, 2, 3};
+static const char* const TAB_NAME[PAGES] = {"PERFORM", "CHAOS", "SHRED", "BRK SEQ", "STEP", "KICK", "BREAK", "MIX"};
+static const u8 PAGE_T[PAGES] = {0, 0, 0, 1, 1, 2, 2, 3};
 static const char* const T_NAME[4] = {"T1", "T2", "T3", "T4"};
 
 static void tab(void* c, int x, int w, u32 front, const char* t, unsigned bg, unsigned ink) {
@@ -1514,22 +1782,76 @@ static void paint_folder(void* c, const char* held) {
     }
 }
 
+// STEP: the pattern's lanes (MY n, or the one playing as it is), the lane picked lit, the half bar the white keys play
+// marked over it and the cursor's step under it
+static void paint_step(void* c) {
+    const Prog* g = step_shown();
+    static const char* const LN[LANES] = {"K", "S", "H", "L", "FX"};
+    static const unsigned LC[LANES] = {RED, AMBER, SKY, GREY, OP1F_COLOUR(0x9a, 0x6a, 0xd8)};
+    u32 most = 0, lane = ui.lane < (u32)LANES ? ui.lane : 0u;
+    for (u32 l = 0; l < (u32)LANES; ++l)
+        if (lane_len(g, l) > most) most = lane_len(g, l);
+    u32 cols = most > 32u ? 64u : 32u, w = cols == 64u ? 7u : 14u;
+    for (u32 l = 0; l < (u32)LANES; ++l) {
+        i32 y = WAVE_Y + (i32)l * 12;
+        u32 n = lane_len(g, l);
+        if (l == lane) {
+            op1f_paint_box(c, 0, y, 13, 10, LC[l]);
+            text_at(c, 1, y + 2, LN[l], BLACK, 1);
+        } else text_at(c, 0, y + 2, LN[l], LC[l], 1);
+        for (u32 st = 0, s2 = 0; st < cols; ++st, ++s2) {
+            if (s2 >= n) s2 = 0;
+            i32 x = WAVE_X + 6 + (i32)(st * w);
+            op1f_paint_box(c, x, y, (i32)w - 1, 10, lane_raw(g, l, s2) ? LC[l] : ((st & 3u) ? DARKER : DARK));
+        }
+        if (l != lane) continue;
+        u32 w0 = step_window(n);
+        for (u32 k = 0; k < 8u && w0 + k < n; ++k)        // the white keys' half bar, over the lane
+            op1f_paint_box(c, WAVE_X + 6 + (i32)((w0 + k) * w), y - 1, (i32)w - 1, 1, WHITE);
+        if (ui.cur < n) op1f_paint_box(c, WAVE_X + 6 + (i32)(ui.cur * w), y + 10, (i32)w - 1, 2, WHITE);   // the cursor
+    }
+    if (st_running && eng.steps_total) {                  // where the pattern is
+        u32 pp = (eng.steps_total - 1u - eng.pat_org) >> (ui.p.half ? 1 : 0), x = pp;
+        while (x >= cols) x -= cols;
+        op1f_paint_box(c, WAVE_X + 6 + (i32)(x * w), WAVE_Y - 2, (i32)w - 1, 1, MID);
+    }
+    u32 at = 0, n = lane_len(g, lane), w0 = step_window(n), p = ui.p.pattern;
+    unsigned col = LIGHT;
+    if (ui.my_full && frames_seen - ui.my_full < 180u) {
+        at = put(ui.text, 0, "MY 1-16 FULL: EMPTY ONE, CLICK HITS");
+        col = RED;
+    } else if (p >= (u32)PAT_MY && p < (u32)PATTERNS) {
+        at = put(ui.text, put(ui.text, put(ui.text, 0, pattern_name(p)), "  "), LANE_NAME[lane]);
+    } else if (my_free() < (u32)MY_N) {
+        at = put(ui.text, put(ui.text, put(ui.text, 0, pattern_name(p)), ": AN EDIT MAKES IT "), pattern_name((u32)PAT_MY + my_free()));
+    } else at = put(ui.text, put(ui.text, 0, pattern_name(p)), ": MY 1-16 FULL");
+    (void)at;
+    text_at(c, WAVE_X, WAVE_Y + 64, ui.text, col, 1);
+    at = put_int(ui.text, put(ui.text, 0, "KEYS 1-8: STEPS "), (i32)w0 + 1);
+    at = put_int(ui.text, put(ui.text, at, "-"), (i32)(w0 + 8u < n ? w0 + 8u : n));
+    at = put_int(ui.text, put(ui.text, at, " OF "), (i32)n);
+    (void)at;
+    text_at(c, WAVE_X, WAVE_Y + 73, ui.text, MID, 1);
+    text_at(c, WAVE_X + WAVE_W - text_w("LIFT/DROP: LANE   < >: 8 STEPS", 1), WAVE_Y + 73, "LIFT/DROP: LANE   < >: 8 STEPS", MID, 1);
+}
+
 static void paint_help(void* c) {
     static const char* const L[] = {
         "LOAF BREAKER'S BUTTONS",
         "PLAY  PLAY / STOP THE LOOP (REC+PLAY: TAPE)",
         "STOP  STOP     SHIFT  SEL (+KNOB, +BLACK KEY)",
         "< >   OCT- OCT+: PITCH (BOTH: 0)",
-        "T1 HOME (AGAIN: CHAOS, SHRED)  T2 SEQ  T3 KICK/BREAK  T4 MIX",
+        "T1 HOME (AGAIN: CHAOS, SHRED)  T2 SEQ (AGAIN: STEP)  T3 KICK/BREAK  T4 MIX",
         "1-8   BRK SEQ PATTERNS (SEL+1-8: KEEP)",
         "LIFT / DROP  BREAK BEFORE / AFTER",
         "SCISSORS  CHS: CHAOS OFF / ON",
         "SEL+BLACK  CHS KBR BTM KIL FRZ HLF BSQ GAT SHR FLT",
         "HOLD A KEY + K1-K4: ITS SETTINGS (WHITE: ITS LOOP)",
         "SEL+WHITE 1 2  SLICES 15 16      HELP: CLOSE",
+        "STEP  LIFT/DROP LANE  WHITE 1-8 STEPS  < > HALF BAR",
     };
     op1f_paint_box(c, 0, 0, 480, 224, BLACK);
-    for (u32 i = 0; i < 11u; ++i) text_at(c, 10, 6 + (i32)i * 19, L[i], i ? LIGHT : RED, i ? 1 : 2);
+    for (u32 i = 0; i < 12u; ++i) text_at(c, 10, 6 + (i32)i * 19, L[i], i ? LIGHT : RED, i ? 1 : 2);
 }
 
 static int paint_kick_page(void* c) {                     // the kick's picture in the break's place; 0: no kicks pack
@@ -1596,6 +1918,8 @@ static void paint(void* c, u32 shift) {
     if (!b || ready[shown] != 1u) return;
     if (ui.page == PG_BRKSEQ) {
         paint_lanes(c);
+    } else if (ui.page == PG_STEP) {
+        paint_step(c);
     } else if (ui.page == PG_KICK) {
     } else {
         if (ui.wave_of != shown) make_wave(shown);

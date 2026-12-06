@@ -133,6 +133,29 @@ void copy_params(Params* to, const Params* from) {
     to->kick_level = from->kick_level;
     to->kick_duck = from->kick_duck;
     to->kick_hits = from->kick_hits;
+    copy_prog(&to->my, &from->my);
+    to->my_seq = from->my_seq;
+    to->my_take = from->my_take;
+}
+
+void copy_prog(Prog* to, const Prog* from) {
+    u32 on = 0;
+    for (u32 l = 0; l < 4u; ++l) {
+        to->bits[l][0] = from->bits[l][0];
+        to->bits[l][1] = from->bits[l][1];
+        to->len[l] = from->len[l];
+        to->rate[l] = from->rate[l];
+        on |= from->bits[l][0] | from->bits[l][1];
+    }
+    for (u32 s = 0; s < 64u; ++s) {
+        to->fx[s] = from->fx[s];
+        on |= from->fx[s];
+    }
+    to->fxlen = from->fxlen;
+    to->vary = from->vary;
+    to->gaps = from->gaps;
+    to->pick = from->pick;
+    to->on = on ? 1 : 0;
 }
 
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -140,7 +163,10 @@ static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v;
 // ---------------------------------------------------------------- the patterns
 
 const char* pattern_name(u32 p) {
+    static const char* const MY_NAME[MY_N] = {"MY 1", "MY 2", "MY 3", "MY 4", "MY 5", "MY 6", "MY 7", "MY 8",
+                                              "MY 9", "MY 10", "MY 11", "MY 12", "MY 13", "MY 14", "MY 15", "MY 16"};
     if (p == PAT_BREAK || p >= (u32)PATTERNS) return "BREAK";
+    if (p >= (u32)PAT_MY) return MY_NAME[p - PAT_MY];
     if (p < (u32)PAT_NEW) return PL_PRE[p - PAT_PRE].name;
     if (p < (u32)PAT_SCH) return PL_NEW[p - PAT_NEW].name;
     return SCH_NAME[p - PAT_SCH];
@@ -161,7 +187,7 @@ static u32 bc_sch(u32 sc, u32 pos) {      // scheme sc's 16th at pos, round
 
 static void set_bit(Prog& g, u32 lane, u32 s) { g.bits[lane][s >> 5] |= 1u << (s & 31u); }
 
-static void build_prog(Prog& g, u32 pat) {
+void pattern_prog(Prog& g, u32 pat) {
     for (u32 l = 0; l < 4u; ++l) {
         g.bits[l][0] = g.bits[l][1] = 0;
         g.len[l] = 32;
@@ -173,7 +199,7 @@ static void build_prog(Prog& g, u32 pat) {
     g.gaps = 0;
     g.pick = 1;                           // FOLLOW: LOAF BREAKER's start
     g.on = 0;
-    if (pat == PAT_BREAK || pat >= (u32)PATTERNS) return;
+    if (pat == PAT_BREAK || pat >= (u32)PAT_MY) return;
     if (pat < (u32)PAT_NEW) {
         const PlPre& q = PL_PRE[pat - PAT_PRE];
         for (u32 l = 0; l < 3u; ++l) {
@@ -210,6 +236,13 @@ static void build_prog(Prog& g, u32 pat) {
     for (u32 l = 0; l < 4u; ++l) on |= g.bits[l][0] | g.bits[l][1];
     for (u32 s = 0; s < 64u; ++s) on |= g.fx[s];
     g.on = on ? 1 : 0;
+}
+
+static void build_prog(Engine& e, u32 pat) {   // the pattern into e.prog: a MY one as the page sent it
+    if (pat >= (u32)PAT_MY && pat < (u32)PATTERNS) {
+        copy_prog(&e.prog, &e.p.my);
+        e.my_seq_built = e.p.my_seq;
+    } else pattern_prog(e.prog, pat);
 }
 
 static const u8 PL_DIV[8] = {1, 2, 4, 1, 1, 1, 2, 2};   // 1/16 1/8 1/4, 1/16 x2 x3 x4, 1/8 x2 x3
@@ -841,7 +874,7 @@ static void on_step_in(Engine& e) {
         }
     }
     if (e.pattern_pending != 0xffffffffu && (((u32)(e.step + 1) & 15u) == 0u || e.step < 0)) {
-        build_prog(e.prog, e.pattern_pending);   // the pattern asked for, from its first step at this bar
+        build_prog(e, e.pattern_pending);   // the pattern asked for, from its first step at this bar
         e.p_pattern_built = e.pattern_pending;
         e.pattern_pending = 0xffffffffu;
         e.pat_org = e.steps_total;
@@ -1025,17 +1058,24 @@ void set_params(Engine& e, const Params& p) {
     if (e.p.half > 1u) e.p.half = 1;
     e.rev_q14 = muldiv((u32)clampi(e.p.ps[PS_REV_SPEED], 50, 200), 16384u, 100u);
     e.half_q14 = muldiv((u32)clampi(e.p.ps[PS_HALF_SPEED], 25, 75), 16384u, 100u);
+    u32 take = e.p.my_take != e.my_take_seen;
+    e.my_take_seen = e.p.my_take;
     if (e.p.pattern != e.p_pattern_built) {
-        if (e.running && e.step >= 0) {   // playing: in at the next bar line (LOAF BREAKER: a pattern plays out its bar)
+        if (take && e.p.pattern >= (u32)PAT_MY) {   // a MY copy of what plays: in now, the pattern's place kept
+            build_prog(e, e.p.pattern);
+            e.p_pattern_built = e.p.pattern;
+            e.pattern_pending = 0xffffffffu;
+        } else if (e.running && e.step >= 0) {   // playing: in at the next bar line (LOAF BREAKER: a pattern plays out its bar)
             e.pattern_pending = e.p.pattern;
         } else {
-            build_prog(e.prog, e.p.pattern);
+            build_prog(e, e.p.pattern);
             e.p_pattern_built = e.p.pattern;
             e.pattern_pending = 0xffffffffu;
             e.pat_org = e.steps_total;    // a new pattern from its first step
         }
     } else {
         e.pattern_pending = 0xffffffffu;
+        if (e.p.pattern >= (u32)PAT_MY && e.p.my_seq != e.my_seq_built) build_prog(e, e.p.pattern);   // an edit: at once
     }
 }
 
@@ -1076,7 +1116,7 @@ void run(Engine& e, int on) {
             break_changed(e);
         }
         if (e.pattern_pending != 0xffffffffu) {
-            build_prog(e.prog, e.pattern_pending);
+            build_prog(e, e.pattern_pending);
             e.p_pattern_built = e.pattern_pending;
             e.pattern_pending = 0xffffffffu;
         }
