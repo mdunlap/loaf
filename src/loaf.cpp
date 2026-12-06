@@ -1107,7 +1107,7 @@ static void knobs(u32 ms) {
         changed = 1;
         u32 id = PAGE_KNOBS[ui.page][0][k];
         if (k == 0 && id == P_BREAK) free_run = free_run ? 0u : 1u;   // the blue click on a page of the break: RUN
-        if (k == 0 && id == P_KPRESET) ui.p.kick_hits = ui.p.kick_hits + 1u;   // on the kick's: the kick, now
+        else if (k == 0 && id == P_KPRESET) ui.p.kick_hits = ui.p.kick_hits + 1u;   // on the kick's: the kick, now
         else if (id == P_PATTERN) {                       // the pattern off, and back
             if (ui.p.pattern) {
                 ui.pattern_back = ui.p.pattern;

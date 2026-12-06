@@ -425,8 +425,25 @@ int main(int argc, char** argv) {
     key_event(8, 0, 0, 1);
     advance(0.1);
     press(K_T3);                                             // T3 again: EDIT BREAK
-    advance(0.05);
+    advance(0.3);
     printf("T3 again: %s\n", PAGE_NAME[ui.page]);
+    {
+        u32 was_run = free_run;
+        click(3);                                            // EDIT BREAK's K4 is BREAK: its click is RUN / STOP
+        advance(0.05);
+        printf("BREAK's click: free run %u -> %u\n", was_run, free_run);
+        click(3);
+        advance(0.05);
+    }
+    shot("page_break", 0);
+    press(K_T4);                                             // LFO: MIX
+    advance(0.3);
+    shot("page_mix", 0);
+    press(K_T1);                                             // HOME: PERFORM, then CHAOS
+    advance(0.05);
+    press(K_T1);
+    advance(0.3);
+    shot("page_chaos", 0);
     press(K_T1);
     key_event(8, 1);                                         // REV held again: LATCH off
     turn(3, -1);
