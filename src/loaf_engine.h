@@ -130,7 +130,7 @@ struct Params {
     u32 kick_len;
     u32 kick_pattern;      // KP_*
     u32 kick_level;        // 0..100
-    u32 kick_duck;         // 0..100: how far the break goes down under each kick
+    u32 kick_duck;         // 0..100: how far the break's bass (under ~110 Hz) goes down under each kick
     u32 kick_hits;         // a count: one more, a kick now (the page's audition)
     Prog my;               // pattern (when a MY one): its lanes, as the page has them
     u32 my_seq;            // a count: one more, my changed (an edit: heard at once, the pattern's place kept)
@@ -224,7 +224,8 @@ struct Engine {
     u32 bc_from, bc_seen;    // SHRED: the move playing's first 16th (0xffffffff none), the fires seen
     u32 bc_mv;               // 1: this 16th is a move's
     u32 kick_pos, kick_trig; // the kick's place (kick_len: quiet); the frame of this block it starts on (none: ~0)
-    u32 duck_q15, kick_hits_seen, frame_i;   // the break's level under the kick; the auditions heard; this frame
+    u32 duck_q15, kick_hits_seen, frame_i;   // the break's bass's level under the kick; the auditions heard; this frame
+    i32 bass1, bass2;      // the two high-passes' low parts (~110 Hz, Q8): DUCK takes the break towards them under the kick
     u32 level_q15;
     u32 kill, kill_amp;      // KILL: the break silent (Q15 fade), the clock running on
     // counters

@@ -1036,6 +1036,7 @@ void init(Engine& e) {
     e.kick_pos = 0xffffffffu;
     e.kick_trig = 0xffffffffu;
     e.duck_q15 = 32767;
+    e.bass1 = e.bass2 = 0;
     e.kick_hits_seen = 0;
     e.frame_i = 0;
     e.pitch_cache_q8 = 0x7fffffff;
@@ -1625,8 +1626,9 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
     const i16* __restrict kpcm = e.p.kick_pcm;
     const u32 klen = kpcm ? e.p.kick_len : 0u, ktrig = kpcm ? e.kick_trig : 0xffffffffu;
     const i32 klevel = (i32)(e.p.kick_level > 100u ? 100u : e.p.kick_level) * 327;
-    const u32 dfloor = 32767u - (e.p.kick_duck > 100u ? 100u : e.p.kick_duck) * 300u;   // DUCK 100: the break to ~8 %
+    const u32 dfloor = 32767u - (e.p.kick_duck > 100u ? 100u : e.p.kick_duck) * 327u;   // DUCK 100: the break's bass all out
     u32 kpos = e.kick_pos < klen ? e.kick_pos : klen, dg = e.duck_q15;
+    i32 b1 = e.bass1, b2 = e.bass2;
     e.kick_trig = 0xffffffffu;
     for (u32 j = 0; j < frames; ++j) {
         i32 x = acc[j] >> 14;
@@ -1654,10 +1656,18 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
             kpos = 0;
             if (dfloor < dg) dg = dfloor;
         }
-        if (dg < 32767u) {                // the duck let go in ~180 ms
-            x = (x * (i32)dg) >> 15;
-            dg += ((32767u - dg) >> 13) + 1u;
-            if (dg > 32767u) dg = 32767u;
+        if (klen) {                       // the break without its bass, followed while there is a kick: two one-pole
+            i32 h1 = x * 256 - b1;        // high-passes of 1/64 (~110 Hz each, 12 dB an octave; Q8, under 2^26)
+            b1 += h1 >> 6;
+            i32 h2 = h1 - b2;
+            b2 += h2 >> 6;
+            if (dg < 32767u) {            // DUCK: the break towards that under the kick (its bass down, the rest as it
+                i32 bs = x - (h2 >> 8);   // was), back in ~180 ms; bs the bass taken, halved: the product under 2^31
+                bs = bs > 131070 ? 131070 : bs < -131070 ? -131070 : bs;
+                x -= ((bs >> 1) * (i32)(32767u - dg)) >> 14;
+                dg += ((32767u - dg) >> 13) + 1u;
+                if (dg > 32767u) dg = 32767u;
+            }
         }
         if (kpos < klen) x += (kpcm[kpos++] * klevel) >> 15;
         if (x > 24576 || x < -24576) {    // a soft knee from 3/4 of full scale, flat at 5/4 (LOAF BREAKER's limiter and
@@ -1679,6 +1689,8 @@ void render_mono(Engine& e, i32* out, u32 frames, u32 period) {
     e.kill_amp = kamp;
     e.kick_pos = kpos;
     e.duck_q15 = dg;
+    e.bass1 = b1;
+    e.bass2 = b2;
     e.clipped += clipped;
 }
 

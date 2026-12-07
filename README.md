@@ -73,9 +73,10 @@ base in N1's 2 MB).
   REVERSE, ONE SHOT), **DECAY** (each repeat fading to −40 dB in 25 ms … 2 s). **SEL** while the key is held puts it
   back (one slice, no pitch, LOOP, no decay). With two keys held the last one pressed has the knobs.
 - **The kick** (T3: EDIT › KICK; T3 again: EDIT › BREAK): **KICK** (the eleven), **PATTERN** (OFF, 4/4, 4/4 PUSH with
-  a kick before the bar, BREAK: with the break's own kicks, 2-STEP, HALF, 8THS, 16THS), **DRIVE** (into a soft clip;
-  OFF: the kick as LOAF BREAKER makes it), **LEVEL**; with SEL **TUNE** (±12), **LENGTH** (FULL, 80 ms … 1 s),
-  **TONE** (darker … OPEN), **DUCK** (how far the break goes down under each kick, back in ~180 ms). The page shows
+  a kick before the bar, BREAK: with the break's own kicks, 2-STEP, HALF, 8THS, 16THS), **DUCK** (how far the
+  break's bass goes down under each kick, back in ~180 ms: the break crossfaded towards itself through two 110 Hz
+  high-passes, so its snares and hats stay; a press: OFF and back), **LEVEL**; with SEL **TUNE** (±12), **LENGTH**
+  (FULL, 80 ms … 1 s), **TONE** (darker … OPEN), **DRIVE** (into a soft clip; OFF: the kick as LOAF BREAKER makes it). The page shows
   the kick's shape. Stopped, a turn of its sound plays it once; the blue knob's click plays it. **SEL + REV** is
   KIL: the kicks quiet and back (REV's own latch is its held K4). The kick plays while the loop runs (tape, MIDI clock
   or PLAY), on the tempo's 16ths, and goes out with the break.
@@ -86,10 +87,9 @@ base in N1's 2 MB).
   later or earlier, **K4 STEP** is a cursor (its click puts the step under it on / off). With SEL: **LENGTH** (1–15,
   16, 32, 64 steps; longer repeats the lane), **RATE** (1/16 … 1/8 X3), **FX** (the effect the FX row's steps get:
   REVERSE, the rolls, RISE, RUSH, DIVE, OCT DOWN / UP, CUT, REST, STOP), **VARY**. **The 1–8 buttons** put the 8
-  steps of the half bar the cursor is in on / off (marked over the lane; here they don't pick patterns, and SEL + 1–8
-  still keeps one in a slot); **← / →** go to the half bar before / after; the white keys play the slices as ever. The first edit of a pattern that isn't your own copies it into the first empty
-  **MY 1–16** (it goes on at once, in the same place, and into the slot picked last); after that the edits are that
-  pattern's. MY 1–16 are saved, on the PATTERN knob after the schemes and in the slots like any other pattern.
+  steps of the half bar the cursor is in on / off (marked over the lane); **← / →** go to the half bar before / after; the white keys play the slices as ever. The first edit of a pattern that isn't your own copies it into the first empty
+  **MY 1–16** (it goes on at once, in the same place); after that the edits are that
+  pattern's. MY 1–16 are saved, on the PATTERN knob after the schemes.
 - **SHRED** (T1 a third time: HOME › SHRED) plays a breakcore move over the break: **MOVE** (SNARE RUSH, DRILL BURST,
   REVERSE, TAPE STOP, SLICE LOOP, 7/8 BAR, PITCH DIVE, GATE CHOP), **EVERY** (OFF, BY KEY, every 1/2/4/8/16 bars,
   RANDOM), **LENGTH** (AUTO, 1/4, 1/2, 1 BAR), **WHERE** (BAR END, BAR START, NEXT BEAT). **SEL + RND** is LOAF
@@ -124,13 +124,13 @@ base in N1's 2 MB).
 | --- | --- | --- |
 | PLAY | PLAY | The loop on its own, and off. With REC held, or while the tape runs, PLAY is the tape's as ever (so REC + PLAY records, and the loop restarts with the tape) |
 | STOP | – | Stops the loop, and the tape |
-| shift | SEL | SEL + a knob: the page's second knobs; SEL + a black key: the SEL layer; SEL + 1–8: keep the pattern playing in that slot |
+| shift | SEL | SEL + a knob: the page's second knobs; SEL + a black key: the SEL layer |
 | ← / → (octave keys) | OCT− / OCT+ | The break's PITCH a semitone down / up; both together: back to 0 (0 at every start, as on LOAF BREAKER); on STEP: the half bar before / after |
 | T1 | HOME | PERFORM; T1 again: CHAOS, again: SHRED |
-| T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, the 8 slots, BREAK TIME; T2 again: STEP, the pattern's lanes to edit |
+| T2 | SEQ | BRK SEQ: the pattern's K S H L lanes and FX row as they play, BREAK TIME; T2 again: STEP, the pattern's lanes to edit |
 | T3 | EDIT | SOUNDS › KICK: the kick; T3 again: SOUNDS › BREAK: pitch, gate, level |
 | T4 | LFO | MIX: level, filter, its resonance |
-| 1–8 | BRK SEQ's patterns | Slots: BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE, AMEN CUT to start; a pattern comes in at the next bar. On STEP: the half bar's 8 steps |
+| 1–8 | Eight more effects | No SEL needed, in a row under the break, lit while on: CHS, KBR, BTM, KIL, BSQ, SHR (held: SHRED's knobs), LATCH (a black key stays on until pressed again; off: all let go), SEED (CHAOS's next variation). On STEP: the half bar's 8 steps |
 | lift / drop | ALGORITHM | The break before / after (by tempo; at the next bar); on STEP: the lane above / below |
 | scissors | CHS | CHAOS off / on |
 | help | SEL tapped | The shortcuts card (help again: back) |
@@ -146,8 +146,8 @@ The knobs, by page (with SEL: the second line):
 | SEQ › BRK SEQ | PATTERN | BREAK TIME | CHAOS | BRK FLT |
 | SEQ › STEP | TEMPLATE | HITS (click: none) | SHIFT | STEP (click: on / off) |
 |  | LENGTH | RATE | FX | VARY |
-| EDIT › KICK | KICK | PATTERN | DRIVE | LEVEL |
-|  | TUNE | LENGTH | TONE | DUCK |
+| EDIT › KICK | KICK | PATTERN | DUCK (click: off / on) | LEVEL |
+|  | TUNE | LENGTH | TONE | DRIVE |
 | EDIT › BREAK | PITCH | GATE | LEVEL | BREAK |
 | LFO › MIX | LEVEL | BRK FLT | RESO | BREAK TIME |
 

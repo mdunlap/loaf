@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
     tape_playing = 1;                                        // the tape: the loop from its first 16th
     advance(2.0);
     shot("page_loop", 0);
-    press(SLOT_KEY[2]);                                      // slot 3: JUNGLE, at the next bar
+    turn(1, 3);                                              // PATTERN: JUNGLE, at the next bar (the ochre knob)
     turn(2, 20);                                             // CHAOS 40
     advance(3.0);
     key_event(12, 1);                                        // a white key held (F, the eighth: slice 8) for a beat
@@ -454,9 +454,21 @@ int main(int argc, char** argv) {
     advance(0.05);
     turn(0, 2);                                              // KICK: ROTTERDAM -> INDUSTRIAL -> TERROR
     turn(1, 1);                                              // PATTERN 4/4
-    turn(2, 10);                                             // DRIVE 20
+    turn(3, 10, 1);                                          // DRIVE 20 (shift + red)
     advance(0.6);                                            // (rendered in parts meanwhile)
     shot("page_kick", 0);
+    {                                                        // the grey knob: DUCK; pressed, OFF and back
+        u32 d0 = ui.kduck;
+        turn(2, 2);
+        advance(0.05);
+        u32 d1 = ui.kduck;
+        click(2);
+        advance(0.05);
+        u32 d2 = ui.kduck, sent = ui.p.kick_duck;
+        click(2);
+        advance(0.05);
+        printf("DUCK: %u, turned %u, pressed %u (the engine's %u), pressed again %u\n", d0, d1, d2, sent, ui.kduck);
+    }
     printf("kick: %s, PATTERN %u, DRIVE %u, LEVEL %u, DUCK %u; rendered %u samples (asked %u, done %u); the engine's pattern %u\n",
            kick_count() ? kick_name(ui.kpre) : "-", ui.kpat, ui.kdrive, ui.klevel, ui.kduck, ui.p.kick_len, ui.kseq, ui.kdone_seq, params.kick_pattern);
     {
@@ -596,6 +608,69 @@ int main(int argc, char** argv) {
     advance(1.0);
     loaf_run(1, OP1F_RUN_STOP);
     advance(0.5);
+    // 1-8: the eight effects (the SEL layer's without SEL, LATCH, SEED)
+    {
+        u32 chaos = ui.p.chaos, half = ui.p.half, pat = ui.p.pattern, seed = ui.p.seed, kl = kill_latch, kk = kick_kill;
+        press(SLOT_KEY[0]);                                  // 1 CHS
+        press(SLOT_KEY[1]);                                  // 2 KBR
+        press(SLOT_KEY[2]);                                  // 3 BTM
+        press(SLOT_KEY[3]);                                  // 4 KIL
+        press(SLOT_KEY[4]);                                  // 5 BSQ
+        press(SLOT_KEY[7]);                                  // 8 SEED
+        advance(0.1);
+        printf("1-8: CHS chaos %u -> %u, KBR %u -> %u, BTM half %u -> %u, KIL %u -> %u, BSQ pattern %u -> %u, SEED %u -> %u\n", chaos,
+               ui.p.chaos, kl, kill_latch, half, ui.p.half, kk, kick_kill, pat, ui.p.pattern, seed, ui.p.seed);
+        shot("page_effects", 0);
+        press(SLOT_KEY[0]); press(SLOT_KEY[1]); press(SLOT_KEY[2]); press(SLOT_KEY[3]); press(SLOT_KEY[4]);   // all back
+        advance(0.1);
+        printf("1-8 again: chaos %u, KBR %u, half %u, KIL %u, pattern %u\n", ui.p.chaos, kill_latch, ui.p.half, kick_kill, ui.p.pattern);
+        u32 fires = sel_presses[8], shred = ui.p.shred;
+        button(SLOT_KEY[5], 1);                              // 6 SHR held: fired, SHRED's knobs
+        advance(0.05);
+        turn(1, 1);                                          // EVERY
+        advance(0.05);
+        shot("page_shr_button", 0);
+        printf("6 held: shr_down %u, fired %u, SHRED %08x -> %08x\n", shr_down, sel_presses[8] - fires, shred, ui.p.shred);
+        button(SLOT_KEY[5], 0);
+        advance(0.05);
+        press(SLOT_KEY[6]);                                  // 7 LATCH, then FLT (key 22) pressed: latched on
+        key_event(22, 1);
+        advance(0.05);
+        key_event(22, 0);
+        advance(0.1);
+        u32 on = (pad_latch >> 9) & 1u, sounding = (st_pads >> 9) & 1u;
+        key_event(22, 1);                                    // pressed again: lets go
+        key_event(22, 0);
+        advance(0.1);
+        printf("7 LATCH %u: FLT latched %u (playing %u), again %u\n", latch_mode, on, sounding, (pad_latch >> 9) & 1u);
+        key_event(22, 1);
+        key_event(22, 0);
+        press(SLOT_KEY[6]);                                  // LATCH off: every latched pad lets go
+        advance(0.1);
+        printf("7 again: LATCH %u, latched %03x\n", latch_mode, pad_latch);
+    }
+    // a knob pressed while a key or a pad is held: that setting back (PITCH to 0)
+    {
+        key_event(12, 1);                                    // a white key held (slice 8), its PITCH up 5, pressed
+        advance(0.05);
+        turn(1, 5);
+        advance(0.05);
+        i32 up = ks_pitch(keysets[keys_break()][7]);
+        click(1);
+        advance(0.05);
+        printf("key held: PITCH %d, the ochre knob pressed: %d\n", up, ks_pitch(keysets[keys_break()][7]));
+        key_event(12, 0);
+        key_event(3, 1);                                     // R16 held, its PITCH (grey) up 4, pressed
+        advance(0.05);
+        turn(2, 4);
+        advance(0.05);
+        i32 rp = ui.p.ps[PS_ROLL_PITCH];
+        click(2);
+        advance(0.05);
+        printf("R16 held: PITCH %d, the grey knob pressed: %d\n", rp, ui.p.ps[PS_ROLL_PITCH]);
+        key_event(3, 0);
+        advance(0.05);
+    }
     // the WAV
     FILE* f = fopen((out_dir + "/glue.wav").c_str(), "wb");
     u32 data = (u32)wav.size() * 2, riff = 36 + data, sr = 44100, br = 44100 * 4, fmt = 16;

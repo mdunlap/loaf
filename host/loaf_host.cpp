@@ -280,9 +280,16 @@ int main(int argc, char** argv) {
             set_params(eng, p);
             size_t at = out.size();
             render_frames(bar * 2);
-            double sq = 0;
-            for (size_t i = at; i < out.size(); ++i) sq += (double)out[i] * out[i];
-            printf("  DUCK %3u: the break's rms %.0f\n", duck, sqrt(sq / (double)(out.size() - at)));
+            double sq = 0, lo2 = 0, hi2 = 0, l1 = 0, l2 = 0, h1 = 0, h2 = 0;   // all, under ~120 Hz, over ~400 Hz
+            const double a = 1.0 - exp(-2.0 * M_PI * 120.0 / 44100.0), c = 1.0 - exp(-2.0 * M_PI * 400.0 / 44100.0);
+            for (size_t i = at; i < out.size(); ++i) {
+                double x = out[i];
+                sq += x * x;
+                l1 += a * (x - l1); l2 += a * (l1 - l2); lo2 += l2 * l2;
+                h1 += c * (x - h1); h2 += c * (h1 - h2); hi2 += (x - h2) * (x - h2);
+            }
+            double n = (double)(out.size() - at);
+            printf("  DUCK %3u: the break's rms %.0f, its bass %.0f, its top %.0f\n", duck, sqrt(sq / n), sqrt(lo2 / n), sqrt(hi2 / n));
         }
         p.kick_pattern = KP_OFF;
         p.kick_duck = 0;

@@ -8,7 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OF="${OPEN_FIELD:-$HOME/open-field-work/open-field}"
 LB="${LOAF_BREAKER:-$HOME/open-field-work/loaf-breaker}"
-VERSION="${LOAF_VERSION:-12}"
+VERSION="${LOAF_VERSION:-13}"
 CYCLES="${LOAF_CYCLES:-14000}"        # the master input stage, which plays the break
 OUT_CYCLES="${LOAF_OUT_CYCLES:-1000}" # the instrument stage, which only adds the block played (counted twice)
 CACHE="${LOAF_CACHE:-5}"             # breaks decoded at once
@@ -37,7 +37,7 @@ fi
 BANK="$HERE/build/bank44.bin"
 python3 "$HERE/tools/extract_tables.py" "$LB" >/dev/null
 python3 "$HERE/tools/split_bank.py" "$BANK" "$HERE/build"
-# the memory: CACHE places, each as long as the longest break, and the page's waveform picture (464 x 80 x 2 bytes)
+# the memory: CACHE places, each as long as the longest break, and the page's waveform picture (464 x 60 x 2 bytes)
 PLACE=$(python3 - "$BANK" <<'PY'
 import struct, sys
 b = open(sys.argv[1], 'rb').read()
@@ -47,7 +47,7 @@ PY
 )
 # and the kick: two places of 1.5 s (one played, one made: src/loaf.cpp kick_work)
 KICK_ROOM=66176
-MEMORY=$((CACHE * PLACE + 464 * 80 * 2 + 2 * KICK_ROOM * 2))
+MEMORY=$((CACHE * PLACE + 464 * 60 * 2 + 2 * KICK_ROOM * 2))   # (the waveform's picture: WAVE_W x WAVE_H)
 printf '// made by build.sh\n#pragma once\n#define LOAF_MEMORY_BYTES %su\n#define LOAF_PLACE_BYTES %su\n#define LOAF_CACHE_BREAKS %s\n#define LOAF_KICK_ROOM %su\n' "$MEMORY" "$PLACE" "$CACHE" "$KICK_ROOM" > "$HERE/build/loaf_config.h"
 bank_s() {   # symbol, bank file, assembly file
     printf '    .section .rodata\n    .align 4\n    .global %s\n    .type %s, STT_OBJECT\n%s:\n    .incbin "%s"\n    .align 4\n' "$1" "$1" "$1" "$2" > "$3"

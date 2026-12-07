@@ -21,7 +21,7 @@ LOAF is LOAF BREAKER, FLEXOR's break chopper for the M-VAVE FM-1, rebuilt as a s
 2. Press `PLAY`: the break loops at the unit's tempo. It also runs while the tape plays, or from a MIDI clock.
 3. Press the white keys: each plays a slice on the next 16th. Hold one and it loops.
 4. Hold a black key for a pad: rolls, reverse, freeze, half speed, vinyl stop, gate, random, filter throw.
-5. Press `1` to `8` for a pattern, `lift` or `drop` for the break before or after. Both come in at the next bar.
+5. Turn `ochre` (PATTERN) for a pattern, `lift` or `drop` for the break before or after. Both come in at the next bar.
 6. Press `T3` for the kick, turn `ochre` to **4/4** and `blue` to pick one: ROTTERDAM, GABBER, TERROR and eight more.
 
 > Lost? `help` shows the shortcuts card; `help` again closes it.
@@ -40,7 +40,7 @@ On LOAF's page the OP-1 field's buttons are LOAF BREAKER's; everywhere else they
 | `T2` | SEQ: BRK SEQ, again STEP |
 | `T3` | EDIT: KICK, again BREAK |
 | `T4` | LFO: MIX |
-| `1` to `8` | The pattern in that slot, at the next bar. `shift` + `1` to `8` keeps the pattern playing there |
+| `1` to `8` | Eight more effects, no `shift` needed: CHS, KBR, BTM, KIL, BSQ, SHR, LATCH, SEED (see below). On STEP: the half bar's 8 steps |
 | `lift` `drop` | The break before or after, by tempo, at the next bar |
 | `scissors` | CHAOS off and back on |
 | `help` | The shortcuts card |
@@ -72,7 +72,7 @@ Hold a white key and turn the knobs to set its loop, for that key and the break 
 - `grey`: MODE, LOOP, PING-PONG, REVERSE or ONE SHOT
 - `orange`: DECAY, each repeat fading in 25 ms to 2 s
 
-Press `shift` while the key is held to put it back: one slice, no pitch, LOOP, no decay.
+Press a knob while the key is held to put that one back (the `ochre` knob: PITCH to 0). Press `shift` while the key is held to put them all back: one slice, no pitch, LOOP, no decay.
 
 ![Key 5 held: two slices, 3 semitones down, PING-PONG, 64 ms decay](manual/key-held.png)
 
@@ -91,7 +91,26 @@ From the left: **R8 R16 R32** (rolls), **REV**, **FRZ** (freeze), **HLF** (half 
 | RND | Random slices | AMOUNT, PITCH (random, +/- semitones), -, LATCH |
 | FLT | Throws the filter | TARGET (LP 50 to HP 50), RESO, SPEED, LATCH |
 
-LATCH keeps the pad on after you let go. The pads' settings are saved.
+LATCH keeps the pad on after you let go. Press a knob while the pad is held to put that setting back (a PITCH to 0). The pads' settings are saved.
+
+## 1 to 8: eight more effects
+
+The row under the break shows them, lit while on. One finger each, no `shift`:
+
+| Button | Effect | What it does |
+| --- | --- | --- |
+| `1` | CHS | CHAOS off and back on |
+| `2` | KBR | Kills the break, and back |
+| `3` | BTM | BREAK TIME: NORMAL or HALF |
+| `4` | KIL | The kicks quiet, and back |
+| `5` | BSQ | BRK SEQ off (the break as it is), and back |
+| `6` | SHR | Fires SHRED's move at the end of the bar; held, the knobs are SHRED's |
+| `7` | LATCH | While on, a black key stays on when you let go, until you press it again. `7` again lets them all go |
+| `8` | SEED | CHAOS's next variation |
+
+> SHR with one hand: hold `6` and turn the knobs with the other.
+
+On SEQ › STEP the buttons are the half bar's steps instead, and the row is not shown.
 
 ![R16 held: rolling at 1/32, each repeat 2 semitones up and 30 % quieter](manual/r16-held.png)
 
@@ -99,7 +118,7 @@ LATCH keeps the pad on after you let go. The pads' settings are saved.
 
 ## The SEL layer
 
-Hold `shift` and press a black key for its second job. The pads row shows the SEL names, lit when on.
+Hold `shift` and press a black key for its second job. The pads row shows the SEL names, lit when on. Most of them are also on `1` to `8`, without `shift`.
 
 | Black key | With shift | What it does |
 | --- | --- | --- |
@@ -137,20 +156,20 @@ CHAOS swaps hits for others of the same role (kick for kick, snare for snare), r
 - `grey`: LENGTH, AUTO, 1/4, 1/2 or 1 BAR
 - `orange`: WHERE, BAR END, BAR START or NEXT BEAT
 
-`shift` + `RND` (SHR) fires the move at the end of this bar or the next. Held, the knobs are SHRED's from any page. SHRED starts as SNARE RUSH, BY KEY, so SHR works straight away; the page says SHRED in amber while a move plays.
+`shift` + `RND` (SHR) fires the move at the end of this bar or the next. Held, the knobs are SHRED's from any page. `6` does the same with one finger. SHRED starts as SNARE RUSH, BY KEY, so SHR works straight away; the page says SHRED in amber while a move plays.
 
 ![HOME SHRED](manual/shred.png)
 
 ## SEQ: BRK SEQ
 
-`T2`. A pattern decides which slice plays on each 16th, from the break's own kicks, snares and hats: the page shows its K S H L lanes and FX row as they play, and the 8 slots.
+`T2`. A pattern decides which slice plays on each 16th, from the break's own kicks, snares and hats: the page shows its K S H L lanes and FX row as they play.
 
 - `blue`: PATTERN
 - `ochre`: BREAK TIME, NORMAL or HALF
 - `grey`: CHAOS
 - `orange`: BRK FLT
 
-The slots hold BREAK, AMEN, JUNGLE, TWO STEP, BREAKBEAT, HALFTIME, BREAKCORE and AMEN CUT to start. `1` to `8` play a slot at the next bar; `shift` + `1` to `8` keeps the pattern playing in that slot.
+PATTERN (here, or the ochre knob on HOME › PERFORM) picks the pattern; it comes in at the next bar.
 
 ![SEQ BRK SEQ playing HALFTIME](manual/brkseq.png)
 
@@ -169,7 +188,7 @@ With `shift`: LENGTH (1 to 15, 16, 32 or 64 steps), RATE, FX (what the FX row's 
 
 `1` to `8` put the 8 steps of the half bar the cursor is in on or off: that half bar is marked over the lane. `<` and `>` go to the half bar before or after. The white keys keep playing slices.
 
-> The first edit of a built-in pattern copies it into your first empty MY pattern (MY 1 to MY 16), in at once without losing its place, and into the slot picked last. Your MY patterns are saved and sit after the schemes on PATTERN.
+> The first edit of a built-in pattern copies it into your first empty MY pattern (MY 1 to MY 16), in at once without losing its place. Your MY patterns are saved and sit after the schemes on PATTERN.
 
 ![SEQ STEP editing MY 1, the FX lane picked](manual/step.png)
 
@@ -179,14 +198,14 @@ With `shift`: LENGTH (1 to 15, 16, 32 or 64 steps), RATE, FX (what the FX row's 
 
 - `blue`: KICK (its click plays it)
 - `ochre`: PATTERN, OFF, 4/4, 4/4 PUSH, BREAK (with the break's own kicks), 2-STEP, HALF, 8THS, 16THS
-- `grey`: DRIVE, into a soft clip
+- `grey`: DUCK, how far the break's bass goes down under each kick, so the kick has the low end to itself; the snares and hats stay as they are. Press it for OFF, again to bring it back
 - `orange`: LEVEL
 
-With `shift`: TUNE (-12 to +12), LENGTH (80 ms to 1 s), TONE (darker to OPEN), DUCK (how far the break dips under each kick).
+With `shift`: TUNE (-12 to +12), LENGTH (80 ms to 1 s), TONE (darker to OPEN), DRIVE (into a soft clip).
 
 The kick plays while the loop runs, on the tempo's 16ths, and goes out with the break. Stopped, turning its sound plays it once. `shift` + `REV` (KIL) mutes the kicks and brings them back.
 
-![EDIT KICK: INDUSTRIAL on 4/4, driven to 20](manual/kick.png)
+![EDIT KICK: INDUSTRIAL on 4/4, DUCK 60](manual/kick.png)
 
 ## EDIT: BREAK and LFO: MIX
 
@@ -200,7 +219,7 @@ The filter is LOAF BREAKER's DJ filter: one knob from low-pass through off to hi
 
 ## What is saved
 
-LOAF keeps its settings in its own folder, about 1.5 s after a change: the break, PATTERN, CHAOS, ROLLS, SEED, GATE, BRK FLT, RESO, LEVEL, BREAK TIME, the 8 slots, every pad's settings, SHRED, the kick's settings, each break's white-key loops and your MY patterns.
+LOAF keeps its settings in its own folder, about 1.5 s after a change: the break, PATTERN, CHAOS, ROLLS, SEED, GATE, BRK FLT, RESO, LEVEL, BREAK TIME, every pad's settings, SHRED, the kick's settings, each break's white-key loops and your MY patterns.
 
 PITCH starts at 0 every time, as on LOAF BREAKER, and the pads' latches start off.
 
