@@ -38,22 +38,33 @@ typedef long long i64;                                    // (the host tests' sa
 extern "C" const Op1fCard op1f_card_loaf OP1F_NAMED("op1f_card_loaf");
 #ifndef OP1F_HOST
 extern "C" const unsigned char loaf_bank[] OP1F_NAMED("loaf_bank");          // loaf_bank.s: LOAF BREAKER's bank
-// the packs of more breaks, when they are on the unit (`loaf breaks 2` ...): optional names
+// the packs of more breaks of versions 1 to 11 (`loaf breaks 2` ...), when one is still on the unit: optional names,
+// each read only when its file (FILE_NAME) is not there
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_2[] OP1F_NAMED("loaf_bank_2");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_3[] OP1F_NAMED("loaf_bank_3");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_4[] OP1F_NAMED("loaf_bank_4");
 extern "C" const unsigned char __attribute__((weak)) loaf_bank_5[] OP1F_NAMED("loaf_bank_5");
 static const unsigned char* const BANKS[5] = {&loaf_bank[0], &loaf_bank_2[0], &loaf_bank_3[0], &loaf_bank_4[0], &loaf_bank_5[0]};
-// LOAF BREAKER's eleven built-in kicks (tools/render_kicks.c), IMA ADPCM, in loaf kicks.pack when it is here: "KCK1",
-// the count, a slot each (name[12], samples, offset), the codes
+// LOAF BREAKER's eleven built-in kicks (tools/render_kicks.c), IMA ADPCM: "KCK1", the count, a slot each (name[12],
+// samples, offset), the codes. In kicks.bin in loaf's folder; versions 1 to 11 had them in loaf kicks.pack
 extern "C" const unsigned char __attribute__((weak)) loaf_kicks[] OP1F_NAMED("loaf_kicks");
-#define KICKS (&loaf_kicks[0])
+#define KICKS_PACK (&loaf_kicks[0])
 #else
 extern const unsigned char* host_banks[5];                // the host tests' stand-ins (host/glue_test.cpp)
 extern const unsigned char* host_kicks;
 #define BANKS host_banks
-#define KICKS host_kicks
+#define KICKS_PACK host_kicks
 #endif
+// Version 12: the breaks past loaf's own 27 and the kicks are files the install page puts in loaf's folder with the
+// pack (its entry's `files`), read into a memory ask of their own at the start, one a frame: one pack holds at most
+// 0x1f0000 bytes, and these four were packs of their own before. A file not there (loaf.pack put on by hand), or the
+// ask refused, leaves loaf its own 27 breaks, or what an older pack of breaks still gives.
+enum { FILES_N = 4, FILE_KICKS = 3 };
+static const char* const FILE_NAME[FILES_N] = {"breaks 2.bin", "breaks 3.bin", "breaks 4.bin", "kicks.bin"};
+static const u32 FILE_ROOM[FILES_N] = {LOAF_FILE_2, LOAF_FILE_3, LOAF_FILE_4, LOAF_FILE_KICKS};   // build.sh, x32
+static const unsigned char* file_at[FILES_N];             // each file read, in the ask's memory; 0: not read
+static const unsigned char* bank_at[5];                   // the banks read: loaf's own, then 2 to 5
+static const unsigned char* KICKS;                        // the kicks read, or 0
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 static u32 rd32b(const u8* q) { return q[0] | q[1] << 8 | q[2] << 16 | (u32)q[3] << 24; }
 static u32 kick_count() {
@@ -64,7 +75,7 @@ static u32 kick_count() {
 }
 static const char* kick_name(u32 i) { return (const char*)(KICKS + 8u + 20u * i); }   // (12 bytes, 0-padded)
 
-enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_MASTER = 2, ASK_INST = 3, FOLDER = 0 };
+enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_MASTER = 2, ASK_INST = 3, ASK_FILES = 4, FOLDER = 0 };
 enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
 enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 32, BLOCK_LEVEL_6 = 36 };
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
@@ -670,10 +681,55 @@ static u32 read_one(const u8* b, u32 at) {
     return at;
 }
 
+// the files, from the frame function before the start: 1 once each is read or known not to be. The ask comes right
+// after ASK_MEMORY in the base's order, so it is cleared some 20 frames after that one (a quarter of a megabyte a
+// frame); the base says nothing of an ask refused, so a wait of FILES_WAIT frames past ASK_MEMORY's reads as one
+enum { FILES_WAIT = 150, FILES_WAIT_ALL = 1200, KICKS_MAGIC = 0x314B434Bu };
+static struct { u32 step, frames, main_at, ms, timed, bytes; } files;
+static int read_files(u32 ms) {
+    ++files.frames;
+    if (files.timed) {                                    // the read before: the time it held its frame up
+        files.timed = 0;
+        op1f_log(3, LOG_FILE, 25, "loaf: %s read, %u bytes, in about %u ms", FILE_NAME[files.step - 1u],
+                 files.bytes, ms - files.ms);
+    }
+    if (files.step >= (u32)FILES_N) return 1;
+    u8* m = (u8*)op1f_memory(&op1f_card_loaf, ASK_FILES);
+    if (!m) {
+        if (!files.main_at && op1f_memory(&op1f_card_loaf, ASK_MEMORY)) files.main_at = files.frames;
+        if ((files.main_at && files.frames - files.main_at >= (u32)FILES_WAIT) || files.frames >= (u32)FILES_WAIT_ALL) {
+            op1f_log(2, LOG_FILE, 24, "loaf: no memory for the files of breaks and kicks after %u frames (%u bytes asked): loaf's own breaks only",
+                     files.frames, (u32)LOAF_FILES_BYTES);
+            files.step = FILES_N;
+            return 1;
+        }
+        return 0;
+    }
+    u32 i = files.step, off = 0;
+    for (u32 k = 0; k < i; ++k) off += FILE_ROOM[k];
+    int got = op1f_read(&op1f_card_loaf, FOLDER, FILE_NAME[i], m + off, FILE_ROOM[i]);
+    u32 want = i == (u32)FILE_KICKS ? (u32)KICKS_MAGIC : (u32)BANK_MAGIC;
+    if (got >= 16 && rd32b(m + off) == want) {
+        file_at[i] = m + off;
+        files.ms = ms;
+        files.bytes = (u32)got;
+        files.timed = 1;
+    } else if (got == OP1F_NO_FILE) {
+        op1f_log(3, LOG_FILE, 26, "loaf: no %s in loaf's folder", FILE_NAME[i]);
+    } else {
+        op1f_log(1, LOG_FILE, 27, "loaf: %s not taken (answer %d, %08x)", FILE_NAME[i], got, got >= 4 ? rd32b(m + off) : 0u);
+    }
+    ++files.step;
+    return 0;                                             // (the next frame says the read's time, then reads the next)
+}
+
 static void read_bank() {
     u32 at = 0;
+    bank_at[0] = BANKS[0];
+    for (u32 k = 1; k < 5u; ++k) bank_at[k] = k - 1u < (u32)FILE_KICKS && file_at[k - 1u] ? file_at[k - 1u] : BANKS[k];
+    KICKS = file_at[FILE_KICKS] ? file_at[FILE_KICKS] : KICKS_PACK;
     for (u32 k = 0; k < 5u; ++k)
-        if (BANKS[k] != 0) at = read_one(BANKS[k], at);
+        if (bank_at[k] != 0) at = read_one(bank_at[k], at);
     for (u32 i = 0; i < nbreaks; ++i) order[i] = (u8)i;
     for (u32 i = 1; i < nbreaks; ++i) {                   // by tempo, then as the banks have them
         u8 v = order[i];
@@ -686,8 +742,8 @@ static void read_bank() {
     }
     bank_ok = nbreaks != 0;
     for (u32 c = 0; c < (u32)CACHE; ++c) cache_brk[c] = 0xff;
-    op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s), the longest %u samples; a cache of %u breaks", nbreaks, banks_found,
-             at, (u32)CACHE);
+    op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s), the longest %u samples; a cache of %u breaks; kicks %s", nbreaks,
+             banks_found, at, (u32)CACHE, !KICKS ? "none" : file_at[FILE_KICKS] ? "from kicks.bin" : "from loaf kicks.pack");
 }
 
 static volatile u32 queued_brk = 0xff;                   // the break last asked of the stage (EV_BREAK)
@@ -1854,7 +1910,7 @@ static void paint_help(void* c) {
 static int paint_kick_page(void* c) {                     // the kick's picture in the break's place; 0: no kicks pack
     op1f_paint_box(c, WAVE_X, WAVE_Y, WAVE_W, WAVE_H, BLACK);
     if (!kick_count()) {
-        text_at(c, WAVE_X + 12, WAVE_Y + 30, "NO KICKS: INSTALL LOAF KICKS.PACK", RED, 2);
+        text_at(c, WAVE_X + 12, WAVE_Y + 30, "NO KICKS: KICKS.BIN IS NOT THERE", RED, 2);
         return 1;
     }
     if (ui.wave_of != (u32)KICK_WAVE) make_kick_wave();
@@ -2044,6 +2100,14 @@ extern "C" void loaf_frame(const Op1fFrame* now) {
     if (now->bytes < (u32)FRAME_LEVEL_4) return;
     ++frames_seen;
     if (!ui.started) {
+        if (!read_files(now->ms)) {
+            if (!ui.stood && op1f_page_stand_in(&op1f_card_loaf, ASK_SEQ, 0)) ui.stood = 1;
+            if (now->page == &op1f_card_loaf && now->canvas != 0) {
+                op1f_paint_box(now->canvas, 0, 0, 480, 224, BLACK);
+                text_at(now->canvas, 133, 100, "LOADING THE BREAKS", LIGHT, 2);
+            }
+            return;
+        }
         ui.started = 1;
         ui.wave_of = 0xffffffffu;
         read_bank();

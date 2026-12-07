@@ -8,7 +8,7 @@ LOAF is LOAF BREAKER, FLEXOR's break chopper for the M-VAVE FM-1, rebuilt as a s
 
 ## Install
 
-1. On the install page pick **loaf**. For the kicks add **loaf kicks**; for the whole 98-break library add **loaf breaks 2**, **loaf breaks 3** and **loaf breaks 4**.
+1. On the install page pick **loaf**. From version 12 it brings the whole 98-break library and the kicks with it (before, add **loaf kicks** and **loaf breaks 2**, **3** and **4**).
 2. Send the change and press `T1` on the OP-1 to confirm. It restarts.
 
 **loaf** alone has 27 breaks: LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER and the best-known Amens. The breaks are at 44.1 kHz, ordered by tempo.
@@ -175,7 +175,7 @@ With `shift`: LENGTH (1 to 15, 16, 32 or 64 steps), RATE, FX (what the FX row's 
 
 ## EDIT: KICK
 
-`T3`. LOAF BREAKER's eleven kicks under the break: 909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM and DOOMCORE. They need **loaf kicks**; without it the page says NO KICKS.
+`T3`. LOAF BREAKER's eleven kicks under the break: 909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM and DOOMCORE. They come with loaf, in its folder (version 12; before, in **loaf kicks**); without them the page says NO KICKS.
 
 - `blue`: KICK (its click plays it)
 - `ochre`: PATTERN, OFF, 4/4, 4/4 PUSH, BREAK (with the break's own kicks), 2-STEP, HALF, 8THS, 16THS
@@ -213,7 +213,7 @@ The line under the break's name says what LOAF sees; problems show there in red.
 | SEQ: SWITCH LOAF ON | Pick loaf in the sequencer list and switch the sequencer on |
 | NO SOUND: THE CPU BUDGET OF STAGES IS FULL | Packs before loaf by name take the sound budget: remove one with a big sound stage |
 | Sound stops until a restart | The base switched LOAF's sound off for running over its budget: restart, and send the log to the author |
-| NO KICKS: INSTALL LOAF KICKS.PACK | Add loaf kicks on the install page |
+| NO KICKS: KICKS.BIN IS NOT THERE | Install loaf again from the install page: it puts the kicks in loaf's folder |
 | A break name with > that stays | It is still being decoded, or waits for the bar line |
 
 The install page's **save logs** button saves the unit's logs; LOAF's lines begin with loaf:, stage:, memory: and seq:.

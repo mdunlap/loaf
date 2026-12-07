@@ -8,9 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OF="${OPEN_FIELD:-$HOME/open-field-work/open-field}"
 LB="${LOAF_BREAKER:-$HOME/open-field-work/loaf-breaker}"
-VERSION="${LOAF_VERSION:-11}"
-BREAKS_VERSION="${LOAF_BREAKS_VERSION:-2}"   # the packs of breaks: their content, not loaf's code
-KICKS_VERSION="${LOAF_KICKS_VERSION:-1}"     # loaf kicks.pack: its content
+VERSION="${LOAF_VERSION:-12}"
 CYCLES="${LOAF_CYCLES:-14000}"        # the master input stage, which plays the break
 OUT_CYCLES="${LOAF_OUT_CYCLES:-1000}" # the instrument stage, which only adds the block played (counted twice)
 CACHE="${LOAF_CACHE:-5}"             # breaks decoded at once
@@ -55,31 +53,8 @@ bank_s() {   # symbol, bank file, assembly file
     printf '    .section .rodata\n    .align 4\n    .global %s\n    .type %s, STT_OBJECT\n%s:\n    .incbin "%s"\n    .align 4\n' "$1" "$1" "$1" "$2" > "$3"
 }
 bank_s loaf_bank "$HERE/build/bank_core.bin" "$HERE/build/loaf_bank.s"
-EXTRA=""
-for f in "$HERE"/build/bank_[0-9]*.bin; do
-    k=$(basename "$f" .bin); k=${k#bank_}
-    EXTRA="$EXTRA $k"
-    bank_s "loaf_bank_$k" "$f" "$HERE/build/loaf_bank_$k.s"
-    cat > "$HERE/build/recipe_$k.json" <<JSON
-{
-  "about": "More of LOAF BREAKER's breaks for loaf.pack, at 44,100 Hz: a bank and nothing else, its name loaf_bank_$k offered to loaf, which reads it when it is here. It changes no place of the firmware and needs nothing.",
-  "name": "loaf breaks $k",
-  "version": $BREAKS_VERSION,
-  "interface": 1,
-  "build": "loaf_breaks_$k",
-  "sources": ["$HERE/build/loaf_bank_$k.s"],
-  "works_with": [],
-  "serves": [],
-  "exports": ["loaf_bank_$k"],
-  "pictures": [],
-  "marks": [],
-  "named": true,
-  "sum": false,
-  "path": null
-}
-JSON
-done
-# LOAF BREAKER's eleven built-in kicks, rendered by its own DSP (tools/render_kicks.c) into loaf kicks.pack
+[ ! -e "$HERE/build/bank_5.bin" ] || { echo "a fifth bank: loaf.cpp reads breaks 2-4.bin only" >&2; exit 1; }
+# LOAF BREAKER's eleven built-in kicks, rendered by its own DSP (tools/render_kicks.c) into kicks.bin
 LD="$LB/app/dsp"
 mkdir -p "$HERE/build/kicks"
 if [ ! -f "$HERE/build/kicks/kicks_ima.bin" ] || [ "$HERE/tools/render_kicks.c" -nt "$HERE/build/kicks/kicks_ima.bin" ]; then
@@ -87,26 +62,19 @@ if [ ! -f "$HERE/build/kicks/kicks_ima.bin" ] || [ "$HERE/tools/render_kicks.c" 
         "$LD/kick.c" "$LD/perc.c" "$LD/ovl.c" "$LD/brk_math.c" -lm -o "$HERE/build/render_kicks"
     "$HERE/build/render_kicks" "$HERE/build/kicks"
 fi
-bank_s loaf_kicks "$HERE/build/kicks/kicks_ima.bin" "$HERE/build/loaf_kicks.s"
-cat > "$HERE/build/recipe_kicks.json" <<JSON
-{
-  "about": "LOAF BREAKER's eleven built-in kicks for loaf.pack (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), rendered by LOAF BREAKER's own kick synth at 44,100 Hz: a bank and nothing else, its name loaf_kicks offered to loaf, which reads it when it is here. It changes no place of the firmware and needs nothing.",
-  "name": "loaf kicks",
-  "version": $KICKS_VERSION,
-  "interface": 1,
-  "build": "loaf_kicks",
-  "sources": ["$HERE/build/loaf_kicks.s"],
-  "works_with": [],
-  "serves": [],
-  "exports": ["loaf_kicks"],
-  "pictures": [],
-  "marks": [],
-  "named": true,
-  "sum": false,
-  "path": null
-}
-JSON
-sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@CYCLES@|$CYCLES|" -e "s|@OUT_CYCLES@|$OUT_CYCLES|" \
+# the files the install page puts in loaf's folder with the pack (version 12 on; before, packs of their own): the
+# other breaks, a bank a file, and the kicks. loaf.cpp reads each into a room of the files' memory ask, 32-byte steps
+cp "$HERE/build/bank_2.bin" "$HERE/out/breaks 2.bin"
+cp "$HERE/build/bank_3.bin" "$HERE/out/breaks 3.bin"
+cp "$HERE/build/bank_4.bin" "$HERE/out/breaks 4.bin"
+cp "$HERE/build/kicks/kicks_ima.bin" "$HERE/out/kicks.bin"
+room() { echo $(( ($(wc -c < "$1") + 31) & ~31 )); }
+F2=$(room "$HERE/out/breaks 2.bin"); F3=$(room "$HERE/out/breaks 3.bin"); F4=$(room "$HERE/out/breaks 4.bin")
+FK=$(room "$HERE/out/kicks.bin")
+FILES=$((F2 + F3 + F4 + FK))
+printf '#define LOAF_FILE_2 %su\n#define LOAF_FILE_3 %su\n#define LOAF_FILE_4 %su\n#define LOAF_FILE_KICKS %su\n#define LOAF_FILES_BYTES %su\n' \
+    "$F2" "$F3" "$F4" "$FK" "$FILES" >> "$HERE/build/loaf_config.h"
+sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@FILES@|$FILES|" -e "s|@CYCLES@|$CYCLES|" -e "s|@OUT_CYCLES@|$OUT_CYCLES|" \
     "$HERE/pack/recipe.in.json" > "$HERE/build/recipe.json"
 cd "$OF"
 rm -f "$HERE/build/loaf_card.s" "$HERE/out/loaf.pack"
@@ -115,9 +83,5 @@ rm -f "$HERE"/out/loaf*.pack
 # (an include path for loaf_config.h: the build compiles with module/ only, so the header sits beside the source)
 cp "$HERE/build/loaf_config.h" "$HERE/src/loaf_config.h"
 python3 -I tools/pack_build.py build3 --build-dir "$HERE/build/obj" --recipe "$HERE/build/recipe.json" --profile profiles/op1f-1.7.3.json --out "$HERE/out/loaf.pack"
-for k in $EXTRA; do
-    python3 -I tools/pack_build.py build3 --build-dir "$HERE/build/obj$k" --recipe "$HERE/build/recipe_$k.json" --profile profiles/op1f-1.7.3.json --out "$HERE/out/loaf breaks $k.pack"
-done
-python3 -I tools/pack_build.py build3 --build-dir "$HERE/build/objk" --recipe "$HERE/build/recipe_kicks.json" --profile profiles/op1f-1.7.3.json --out "$HERE/out/loaf kicks.pack"
 python3 -I tools/pack_build.py check --pack "$HERE/out/loaf.pack" | head -70
 ls -la "$HERE/out"

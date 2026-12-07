@@ -4,3 +4,4 @@ out/*
 !out/*.pack
 src/loaf_config.h
 __pycache__/
+!out/*.bin

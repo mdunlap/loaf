@@ -16,9 +16,17 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 | File | What | Needs |
 | --- | --- | --- |
-| `out/loaf.pack` (version 11) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
-| `out/loaf breaks 2.pack`, `3`, `4` (version 2) | The other 71 breaks of LOAF BREAKER's library, 23–24 each | `loaf.pack` |
-| `out/loaf kicks.pack` (version 1) | LOAF BREAKER's eleven built-in kicks (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), 340 KB | `loaf.pack` |
+| `out/loaf.pack` (version 12) | The sequencer, its engine and 27 breaks (LOAF BREAKER's own, AMEN, THINK, APACHE, FUNKY DRUMMER, the best-known Amens) | open-field with `base.pack`, loader N2 |
+| `out/breaks 2.bin`, `3`, `4` | The other 71 breaks of LOAF BREAKER's library, 23–24 each, for loaf's folder on the unit | `loaf.pack` |
+| `out/kicks.bin` | LOAF BREAKER's eleven built-in kicks (909, 909 DRIVE, TECHNO, EARLY HC, ROTTERDAM, INDUSTRIAL, TERROR, SPINE, GABBER, MILLENNIUM, DOOMCORE), 340 KB, for loaf's folder | `loaf.pack` |
+
+One pack holds at most 2,031,616 bytes, and `loaf.pack` is 1.86 MB of it, so the rest of the library can't go
+inside it. From version 12 the install page puts the four files in loaf's own folder (`user/pf/loaf/`) when it
+installs loaf (its catalog entry lists them), and loaf reads them at the start, one a frame, into a 5 MB memory ask
+of their own; until then its page says LOADING THE BREAKS. Without the files (or if the unit has no room for that
+ask) loaf runs with its own 27 breaks and no kicks. Versions 1 to 11 had them in four packs of their own,
+`loaf breaks 2`, `3`, `4` and `loaf kicks`: loaf 12 still reads those when a file is missing, and they can be taken
+off once loaf 12 is on.
 
 The kicks are LOAF BREAKER's own: `tools/render_kicks.c` builds its kick synth (`app/dsp/kick.c` and the KICK EQ)
 on the computer and records each built-in kick as a fresh FM-1 plays it, the preset's SYNTH, TAIL and EQ included
@@ -26,15 +34,14 @@ on the computer and records each built-in kick as a fresh FM-1 plays it, the pre
 and LENGTH into a buffer (in the frame function, a few frames' work), and the sound stage only plays that buffer, so
 the kick costs the stage almost nothing.
 
-With all four you have LOAF BREAKER's whole 98-break library, ordered by tempo. The breaks are at **44,100 Hz**,
+With the files you have LOAF BREAKER's whole 98-break library, ordered by tempo. The breaks are at **44,100 Hz**,
 the OP-1 field's own rate and the WAVs' own (LOAF BREAKER's FM-1 bank is at 22,050 Hz for its flash): the whole top
-end, no resampling. They are IMA ADPCM, 4 bits a sample, so that the library fits the packs' 16 MB room (6.4 MB; as
-16-bit PCM it would be 25.6 MB); a look-ahead encoder (`tools/ima_encode.c`) makes it about 26 dB SNR against the
+end, no resampling. They are IMA ADPCM, 4 bits a sample (6.4 MB; as 16-bit PCM it would be 25.6 MB); a look-ahead encoder (`tools/ima_encode.c`) makes it about 26 dB SNR against the
 16-bit breaks, where the FM-1's bank is about 20–22 dB. On the unit a break is decoded when it is picked (and its
 neighbours by tempo, ahead), into a cache of five: 2.3 MB of working memory.
 
-All five packs need loader N2, the install page's default since 2026-11-26 (`loaf.pack` alone is now 1.8 MB, more
-than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are replaced by these of the same names.
+`loaf.pack` needs loader N2, the install page's default since 2026-11-26 (it is 1.86 MB, more than fits beside the
+base in N1's 2 MB).
 
 ## Install
 
@@ -42,8 +49,8 @@ than fits beside the base in N1's 2 MB). Version 1's `loaf breaks 2` and `3` are
    and its [guide](https://github.com/LaP0573/open-field/blob/main/docs/guide.md). On a Mac that means Chrome,
    `python3` and `brew install libusb`.
 2. Start the OP-1 normally, plug it in, open the install page in Chrome and click **connect**.
-3. In the packs section click **+**, pick `out/loaf.pack`, the three `loaf breaks` packs and `loaf kicks.pack`, and
-   send the change.
+3. In the packs section click **add** on `loaf` and send the change: the page puts the pack on and the four files
+   in its folder. (The **+** button takes a `.pack` file alone: loaf put on that way has its 27 breaks and no kicks.)
    Press **T1** on the OP-1 to confirm; it restarts.
 4. If anything goes wrong at start-up, hold the **help** key while switching on: the unit starts without packs that
    once, and you can take `loaf` off again from the install page.
@@ -245,15 +252,15 @@ the tape records.
 ## Building
 
 ```bash
-./build.sh          # out/loaf.pack and the two packs of breaks
+./build.sh          # out/loaf.pack and the files for its folder (breaks 2-4.bin, kicks.bin)
 ./build.sh host     # the engine's host tests and checks
 ```
 
 `OPEN_FIELD` points at an open-field checkout with its toolchain (`open-xy/`; see its `docs/build.md`), and
 `LOAF_BREAKER` at a LOAF BREAKER checkout, from which the bank and the pattern tables (`tools/extract_tables.py`) are
 made: `tools/prep_breaks.py --all --rate 44100 --pcm16` levels the library as LOAF BREAKER's firmware does,
-`tools/ima_encode.c` makes it IMA ADPCM, and `tools/split_bank.py` cuts it into `loaf.pack`'s bank and as few packs of
-breaks as fit.
+`tools/ima_encode.c` makes it IMA ADPCM, and `tools/split_bank.py` cuts it into `loaf.pack`'s bank and the banks of
+the files.
 
 ## Credits and licence
 

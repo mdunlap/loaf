@@ -1,4 +1,5 @@
 {"changes": [
+  {"version": 12, "date": "2026-12-07", "items": ["One pack: the 71 other breaks and the kicks come with loaf, as files the install page puts in its folder.", "The packs loaf breaks 2, 3, 4 and loaf kicks are no longer needed: take them off once loaf 12 is on.", "At the start the page says LOADING THE BREAKS for a moment while loaf reads them."]},
   {"version": 11, "date": "2026-12-06", "items": ["On STEP the 1-8 buttons put the half bar's steps on and off; the white keys play slices again."]},
   {"version": 10, "date": "2026-12-06", "items": [
     "T2 again opens STEP: edit a BRK SEQ pattern lane by lane (K S H L FX); lift and drop pick the lane.",
