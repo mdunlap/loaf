@@ -32,16 +32,12 @@ extern "C" void op1f_log(int level, const char* file, int line, const char* form
 }
 extern "C" unsigned op1f_mask() { return masked++; }
 extern "C" void op1f_unmask(unsigned was) { masked = was; }
-static std::vector<u8> memory_block, files_block;
-static int files_refused;                                  // LOAF_GLUE_REFUSE: the files' ask refused (0 for ever)
+static std::vector<u8> memory_block;
+static u32 disk_frames;                                    // LOAF_GLUE_DISK: the first frames in the disk mode
+static u32 writes, written_bytes;
 extern "C" void* op1f_memory(const Op1fCard*, unsigned ask) {
-    if (ask == (u32)ASK_FILES) {                           // cleared some 20 frames after ASK_MEMORY's, as on the unit
-        if (files_refused || frames_seen < 30u) return 0;
-        if (files_block.empty()) files_block.assign(LOAF_FILES_BYTES, 0);
-        return files_block.data();
-    }
     if (ask != (u32)ASK_MEMORY) return 0;
-    if (frames_seen < 10u) return 0;
+    if (frames_seen < 10u) return 0;                       // (cleared over the first frames, as on the unit)
     if (memory_block.empty()) memory_block.assign(LOAF_MEMORY_BYTES, 0);
     return memory_block.data();
 }
@@ -63,6 +59,10 @@ extern "C" int op1f_read(const Op1fCard*, unsigned, const char* name, void* buff
     return n;
 }
 extern "C" int op1f_write(const Op1fCard*, unsigned, const char* name, const void* data, unsigned bytes) {
+    if (frames_seen <= disk_frames) return OP1F_NOT_NOW;
+    if (bytes > 1048576u) return OP1F_TOO_LARGE;
+    ++writes;
+    written_bytes += bytes;
     std::string p = out_dir + "/" + name;
     FILE* f = fopen(p.c_str(), "wb");
     fwrite(data, 1, bytes, f);
@@ -219,6 +219,7 @@ static void advance(double seconds) {                        // blocks and frame
             f.frame = ++frame_no;
             f.ms = (u32)(now_s * 1000.0);
             f.mode = 1;
+            f.disk = frame_no <= disk_frames;
             loaf_frame(&f);
         }
     }
@@ -288,25 +289,37 @@ int main(int argc, char** argv) {
     }
     std::string dir = argv[1];
     out_dir = argv[2];
-    // the breaks past loaf's own and the kicks: files in loaf's folder (version 12), or LOAF_GLUE_PACKS: the packs of
-    // versions 1 to 11 still on the unit and no files; LOAF_GLUE_NO_FILES: neither; LOAF_GLUE_REFUSE: the files there,
-    // their memory refused
+    // the breaks past loaf's own and the kicks: files in loaf's folder (version 12), split at the first start; or
+    // LOAF_GLUE_AGAIN: a start after that (the split files and the index kept); LOAF_GLUE_PACKS: the packs of versions
+    // 1 to 11 still on the unit and no files; LOAF_GLUE_NO_FILES: neither; LOAF_GLUE_DISK=n: the first n frames in the
+    // disk mode (no writes)
     static std::vector<u8> banks[5];
     banks[0] = read_file(dir + "/bank_core.bin");
     host_banks[0] = banks[0].data();
     int packs = getenv("LOAF_GLUE_PACKS") != 0, no_files = packs || getenv("LOAF_GLUE_NO_FILES") != 0;
-    files_refused = getenv("LOAF_GLUE_REFUSE") != 0;
+    int again = getenv("LOAF_GLUE_AGAIN") != 0;
+    disk_frames = getenv("LOAF_GLUE_DISK") ? (u32)atoi(getenv("LOAF_GLUE_DISK")) : 0u;
     static std::vector<u8> kicks = read_file(dir + "/kicks/kicks_ima.bin");
     for (int k = 1; k < 5; ++k) {
         banks[k] = read_file(dir + "/bank_" + std::to_string(k + 1) + ".bin");
         host_banks[k] = packs && !banks[k].empty() ? banks[k].data() : 0;
     }
     host_kicks = packs && !kicks.empty() ? kicks.data() : 0;
-    for (int k = 0; k < FILES_N; ++k) {
-        std::string to = out_dir + "/" + FILE_NAME[k];
+    if (!again) {                                          // a first start: no split files, no index
+        remove((out_dir + "/" + INDEX_FILE).c_str());
+        for (u32 k = 2; k <= 4; ++k)
+            for (u32 j = 0; j < (u32)BANK_MOST_BREAKS; ++j) {
+                char name[12];
+                break_file(name, k, j);
+                remove((out_dir + "/" + name).c_str());
+            }
+    }
+    for (int k = 0; k <= FILE_BANKS; ++k) {
+        const char* n = k < FILE_BANKS ? BANK_FILE[k] : KICKS_FILE;
+        std::string to = out_dir + "/" + n;
         remove(to.c_str());
         if (no_files) continue;
-        const std::vector<u8>& b = k == FILE_KICKS ? kicks : banks[k + 1];
+        const std::vector<u8>& b = k < FILE_BANKS ? banks[k + 1] : kicks;
         FILE* o = fopen(to.c_str(), "wb");
         fwrite(b.data(), 1, b.size(), o);
         fclose(o);
@@ -321,9 +334,11 @@ int main(int argc, char** argv) {
 
     advance(0.2);                                            // the start: the memory, the files (one a frame)
     shot("page_loading", 0);
-    advance(files_refused ? 3.0 : 0.6);                      // (a refusal: FILES_WAIT frames past ASK_MEMORY's)
-    printf("start: frame %u, %u breaks from %u bank(s), %u kicks, files %d %d %d %d\n", frames_seen, nbreaks, banks_found,
-           kick_count(), file_at[0] != 0, file_at[1] != 0, file_at[2] != 0, file_at[3] != 0);
+    shot("page_preparing", 0);
+    advance(2.0);                                            // (the first start: a break a frame written)
+    printf("start: frame %u (started %u), %u breaks from %u bank(s), %u kicks, banks in files %u %u %u, %u written (%u bytes), %u split\n",
+           frames_seen, ui.started, nbreaks, banks_found, kick_count(), prep.table_ok[0], prep.table_ok[1], prep.table_ok[2], writes,
+           written_bytes, prep.written);
     printf("settings: %s, pattern %u, chaos %u, BRK FLT %d, HALF %u, slots %u %u %u %u %u %u %u %u, slot %u; FLT TARGET %d RESO %d; SHRED %08x; keys of TAPE 140: %08x %08x\n",
            breaks[ui.sel].name, ui.p.pattern, ui.p.chaos, ui.p.filter, ui.p.half, ui.slots[0], ui.slots[1], ui.slots[2], ui.slots[3],
            ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.shred,

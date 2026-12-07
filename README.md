@@ -22,9 +22,12 @@ This is an unofficial port. It isn't made or endorsed by FLEXOR, profikid, open-
 
 One pack holds at most 2,031,616 bytes, and `loaf.pack` is 1.86 MB of it, so the rest of the library can't go
 inside it. From version 12 the install page puts the four files in loaf's own folder (`user/pf/loaf/`) when it
-installs loaf (its catalog entry lists them), and loaf reads them at the start, one a frame, into a 5 MB memory ask
-of their own; until then its page says LOADING THE BREAKS. Without the files (or if the unit has no room for that
-ask) loaf runs with its own 27 breaks and no kicks. Versions 1 to 11 had them in four packs of their own,
+installs loaf (its catalog entry lists them). The breaks aren't held in memory (5 MB, more than a unit full of packs
+has to spare): at its first start loaf reads each bank file into its decoding cache and writes each break out as a
+file of its own (`b2 07.bin`, 71 in all, 4.6 MB of the unit's disk, a break a frame: the page says FIRST START:
+FILING THE BREAKS for a few seconds), then an index of them (`breaks.idx`). At every start after that it reads the
+index and the kicks only, and a break's file (100 KB at most) as it is picked. Its working memory is 3.04 MB (2.57 MB
+before). Without the files loaf runs with its own 27 breaks and no kicks. Versions 1 to 11 had them in four packs of their own,
 `loaf breaks 2`, `3`, `4` and `loaf kicks`: loaf 12 still reads those when a file is missing, and they can be taken
 off once loaf 12 is on.
 

@@ -56,14 +56,18 @@ extern const unsigned char* host_kicks;
 #define KICKS_PACK host_kicks
 #endif
 // Version 12: the breaks past loaf's own 27 and the kicks are files the install page puts in loaf's folder with the
-// pack (its entry's `files`), read into a memory ask of their own at the start, one a frame: one pack holds at most
-// 0x1f0000 bytes, and these four were packs of their own before. A file not there (loaf.pack put on by hand), or the
-// ask refused, leaves loaf its own 27 breaks, or what an older pack of breaks still gives.
-enum { FILES_N = 4, FILE_KICKS = 3 };
-static const char* const FILE_NAME[FILES_N] = {"breaks 2.bin", "breaks 3.bin", "breaks 4.bin", "kicks.bin"};
-static const u32 FILE_ROOM[FILES_N] = {LOAF_FILE_2, LOAF_FILE_3, LOAF_FILE_4, LOAF_FILE_KICKS};   // build.sh, x32
-static const unsigned char* file_at[FILES_N];             // each file read, in the ask's memory; 0: not read
-static const unsigned char* bank_at[5];                   // the banks read: loaf's own, then 2 to 5
+// pack (its entry's `files`): one pack holds at most 0x1f0000 bytes, and these were four packs of their own before.
+// The kicks (340 KB) are read whole at the start. The breaks are not kept in memory (5 MB: more than a unit full of
+// packs has to spare): at loaf's first start each bank file is read into the cache's places, its slot table kept and
+// each of its breaks written out as a file of its own ("b2 07.bin": bank 2, break 7), one a frame, then an index
+// (breaks.idx: the slot tables and each bank file's FNV-1a); at each start after that the index alone is read, and a
+// break's file (100 KB at most) is read as its decoding begins. A bank file not there leaves loaf its own 27 breaks,
+// or what an older pack of breaks still gives (the weak names above).
+enum { FILE_BANKS = 3, BANK_MOST_BREAKS = 32, TABLE_ROOM = 16 + 168 * BANK_MOST_BREAKS, INDEX_HEAD = 64 };
+static const char* const BANK_FILE[FILE_BANKS] = {"breaks 2.bin", "breaks 3.bin", "breaks 4.bin"};
+static const char KICKS_FILE[] = "kicks.bin";
+static const char INDEX_FILE[] = "breaks.idx";
+static const u32 BANK_HASH[FILE_BANKS] = {LOAF_HASH_2, LOAF_HASH_3, LOAF_HASH_4};   // build.sh: each file's FNV-1a
 static const unsigned char* KICKS;                        // the kicks read, or 0
 static i32 clampi(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 static u32 rd32b(const u8* q) { return q[0] | q[1] << 8 | q[2] << 16 | (u32)q[3] << 24; }
@@ -75,7 +79,7 @@ static u32 kick_count() {
 }
 static const char* kick_name(u32 i) { return (const char*)(KICKS + 8u + 20u * i); }   // (12 bytes, 0-padded)
 
-enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_MASTER = 2, ASK_INST = 3, ASK_FILES = 4, FOLDER = 0 };
+enum { ASK_SEQ = 0, ASK_MEMORY = 1, ASK_MASTER = 2, ASK_INST = 3, FOLDER = 0 };
 enum { HOSTS = 2, BREAKS_MOST = 112, RING = 64 };
 enum { FRAME_LEVEL_4 = 40, INPUT_LEVEL_4 = 40, TICK_LEVEL_5 = 32, KEY_LEVEL_5 = 32, BLOCK_LEVEL_6 = 36 };
 enum { BANK_MAGIC = 0x31424843u /* "CHB1" */, SLOT_BYTES = 168 };
@@ -162,7 +166,9 @@ static volatile u32 ready[BREAKS_MOST];                   // 1: decoded in a pla
 static u8 place_of[BREAKS_MOST];                          // its place in the cache, 0xff none
 static u8 roles_heard[BREAKS_MOST];
 static u32 nbreaks, bank_ok, decoded;
-static const u8* adpcm_of[BREAKS_MOST];                   // each break's IMA ADPCM, in its bank
+static const u8* adpcm_of[BREAKS_MOST];                   // each break's IMA ADPCM, in its bank; 0: in a file of its own
+static u8 file_bank[BREAKS_MOST], file_brk[BREAKS_MOST];  // that file: "b<bank> <break>.bin"
+static u8 bad[BREAKS_MOST];                               // its file could not be read: not offered for decoding again
 static u32 cache_brk[CACHE], cache_used[CACHE], cache_clock;   // each place's break (0xff none), when it was last wanted
 static u8 order[BREAKS_MOST];                             // the breaks by tempo: the blue knob's round
 static u32 banks_found;
@@ -645,7 +651,7 @@ static u32 times(char* out, i32 pct) {                    // 150 -> "x1.50" (LOA
 static void say(int line, const char* what) { op1f_log(3, LOG_FILE, line, "loaf: %s", what); }
 
 // the banks: their slot tables read once (no memory needed), each break decoded into the working memory later
-static u32 read_one(const u8* b, u32 at) {
+static u32 read_one(const u8* b, u32 at, u32 in_files) {   // in_files: its bank's number when b is a slot table alone
     u32 magic = b[0] | b[1] << 8 | b[2] << 16 | (u32)b[3] << 24;
     u32 n = b[6] | b[7] << 8;
     if (magic != (u32)BANK_MAGIC || n == 0) {
@@ -671,7 +677,9 @@ static u32 read_one(const u8* b, u32 at) {
             k->slice[c] = w[0] | w[1] << 8 | w[2] << 16 | (u32)w[3] << 24;
         }
         k->slice[k->nslices] = k->len;
-        adpcm_of[nbreaks] = b + off;
+        adpcm_of[nbreaks] = in_files ? 0 : b + off;
+        file_bank[nbreaks] = (u8)in_files;
+        file_brk[nbreaks] = (u8)i;
         place_of[nbreaks] = 0xff;
         if (k->len * 2u > (u32)LOAF_PLACE_BYTES) k->len = LOAF_PLACE_BYTES >> 1;   // (never: build.sh sizes the places)
         if (k->len > at) at = k->len;
@@ -681,55 +689,165 @@ static u32 read_one(const u8* b, u32 at) {
     return at;
 }
 
-// the files, from the frame function before the start: 1 once each is read or known not to be. The ask comes right
-// after ASK_MEMORY in the base's order, so it is cleared some 20 frames after that one (a quarter of a megabyte a
-// frame); the base says nothing of an ask refused, so a wait of FILES_WAIT frames past ASK_MEMORY's reads as one
-enum { FILES_WAIT = 150, FILES_WAIT_ALL = 1200, KICKS_MAGIC = 0x314B434Bu };
-static struct { u32 step, frames, main_at, ms, timed, bytes; } files;
-static int read_files(u32 ms) {
-    ++files.frames;
-    if (files.timed) {                                    // the read before: the time it held its frame up
-        files.timed = 0;
-        op1f_log(3, LOG_FILE, 25, "loaf: %s read, %u bytes, in about %u ms", FILE_NAME[files.step - 1u],
-                 files.bytes, ms - files.ms);
-    }
-    if (files.step >= (u32)FILES_N) return 1;
-    u8* m = (u8*)op1f_memory(&op1f_card_loaf, ASK_FILES);
-    if (!m) {
-        if (!files.main_at && op1f_memory(&op1f_card_loaf, ASK_MEMORY)) files.main_at = files.frames;
-        if ((files.main_at && files.frames - files.main_at >= (u32)FILES_WAIT) || files.frames >= (u32)FILES_WAIT_ALL) {
-            op1f_log(2, LOG_FILE, 24, "loaf: no memory for the files of breaks and kicks after %u frames (%u bytes asked): loaf's own breaks only",
-                     files.frames, (u32)LOAF_FILES_BYTES);
-            files.step = FILES_N;
+// The start's work on the files, from the frame function, a step a frame until it answers 1: the working memory,
+// the kicks, the index, and at the first start (or when a bank file is not the one the index was made from) the
+// splitting. The bank file is read into the cache's places, which hold nothing yet. The index in the memory: its head
+// (INDEX_MAGIC, INDEX_VERSION, then for each bank file its FNV-1a, its bytes and its breaks), then each bank's slot
+// table at INDEX_HEAD + TABLE_ROOM * bank.
+enum { MEMORY_WAIT = 1200, INDEX_MAGIC = 0x3158494Cu /* "LIX1" */, INDEX_VERSION = 1 };
+enum { P_MEMORY, P_KICKS, P_INDEX, P_READ, P_WRITE, P_SAVE, P_DONE };
+static struct { u32 state, frames, bank, brk, bytes, split, written, failed, ms; u32 table_ok[FILE_BANKS]; } prep;
+static u8* index_mem() { return ui.memory + (u32)LOAF_AT_INDEX; }
+static void wr32(u8* q, u32 v) { q[0] = (u8)v; q[1] = (u8)(v >> 8); q[2] = (u8)(v >> 16); q[3] = (u8)(v >> 24); }
+static u32 fnv(const u8* p, u32 n) {
+    u32 h = 2166136261u;
+    for (u32 i = 0; i < n; ++i) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+static void break_file(char* name, u32 bank, u32 brk) {   // "b2 07.bin"
+    u32 tens = 0;
+    while (brk >= 10u) { brk -= 10u; ++tens; }
+    name[0] = 'b';
+    name[1] = (char)('0' + bank);
+    name[2] = ' ';
+    name[3] = (char)('0' + tens);
+    name[4] = (char)('0' + brk);
+    const char* t = ".bin";
+    u32 at = 5;
+    while (*t) name[at++] = *t++;
+    name[at] = 0;
+}
+static int prepare(const Op1fFrame* now) {
+    ++prep.frames;
+    u8* m = ui.memory;
+    switch (prep.state) {
+    case P_MEMORY:
+        ui.memory = m = (u8*)op1f_memory(&op1f_card_loaf, ASK_MEMORY);
+        if (!m) {
+            if (prep.frames < (u32)MEMORY_WAIT) return 0;
+            op1f_log(1, LOG_FILE, 24, "loaf: no working memory after %u frames: its own breaks only, none played", prep.frames);
+            prep.state = P_DONE;
             return 1;
         }
+        op1f_log(3, LOG_FILE, 22, "loaf: memory ready at %08x, frame %u", (u32)m, prep.frames);
+        prep.state = P_KICKS;
+        return 0;
+    case P_KICKS: {
+        int got = op1f_read(&op1f_card_loaf, FOLDER, KICKS_FILE, m + (u32)LOAF_AT_KICKS, (u32)LOAF_KICKS_ROOM);
+        if (got >= 8 && rd32b(m + (u32)LOAF_AT_KICKS) == 0x314B434Bu) KICKS = m + (u32)LOAF_AT_KICKS;
+        else op1f_log(got == OP1F_NO_FILE ? 3 : 1, LOG_FILE, 26, "loaf: %s not taken (answer %d)", KICKS_FILE, got);
+        prep.state = P_INDEX;
         return 0;
     }
-    u32 i = files.step, off = 0;
-    for (u32 k = 0; k < i; ++k) off += FILE_ROOM[k];
-    int got = op1f_read(&op1f_card_loaf, FOLDER, FILE_NAME[i], m + off, FILE_ROOM[i]);
-    u32 want = i == (u32)FILE_KICKS ? (u32)KICKS_MAGIC : (u32)BANK_MAGIC;
-    if (got >= 16 && rd32b(m + off) == want) {
-        file_at[i] = m + off;
-        files.ms = ms;
-        files.bytes = (u32)got;
-        files.timed = 1;
-    } else if (got == OP1F_NO_FILE) {
-        op1f_log(3, LOG_FILE, 26, "loaf: no %s in loaf's folder", FILE_NAME[i]);
-    } else {
-        op1f_log(1, LOG_FILE, 27, "loaf: %s not taken (answer %d, %08x)", FILE_NAME[i], got, got >= 4 ? rd32b(m + off) : 0u);
+    case P_INDEX: {
+        u8* x = index_mem();
+        int got = op1f_read(&op1f_card_loaf, FOLDER, INDEX_FILE, x, (u32)LOAF_INDEX_BYTES);
+        u32 ok = 0;
+        if (got == (int)LOAF_INDEX_BYTES && rd32b(x) == (u32)INDEX_MAGIC && rd32b(x + 4) == (u32)INDEX_VERSION) {
+            for (u32 k = 0; k < (u32)FILE_BANKS; ++k) {
+                const u8* e = x + 8 + 12 * k;
+                const u8* t = x + INDEX_HEAD + TABLE_ROOM * k;
+                u32 n = rd32b(e + 8);
+                prep.table_ok[k] = rd32b(e) == BANK_HASH[k] && n && n <= (u32)BANK_MOST_BREAKS && rd32b(t) == (u32)BANK_MAGIC &&
+                                   (u32)(t[6] | t[7] << 8) == n;
+                ok += prep.table_ok[k];
+            }
+        }
+        for (u32 k = 0; k < (u32)FILE_BANKS; ++k) {       // the rest of the index made again
+            if (prep.table_ok[k]) continue;
+            for (u32 c = 0; c < 12u; ++c) x[8 + 12 * k + c] = 0;
+        }
+        wr32(x, (u32)INDEX_MAGIC);
+        wr32(x + 4, (u32)INDEX_VERSION);
+        op1f_log(3, LOG_FILE, 28, "loaf: %s: %u of %u bank file(s) split already (answer %d)", INDEX_FILE, ok, (u32)FILE_BANKS, got);
+        prep.bank = 0;
+        prep.state = ok == (u32)FILE_BANKS ? P_DONE : P_READ;
+        return prep.state == P_DONE;
     }
-    ++files.step;
-    return 0;                                             // (the next frame says the read's time, then reads the next)
+    case P_READ: {
+        while (prep.bank < (u32)FILE_BANKS && prep.table_ok[prep.bank]) ++prep.bank;
+        if (prep.bank >= (u32)FILE_BANKS) {
+            prep.state = P_SAVE;
+            return 0;
+        }
+        u32 k = prep.bank;
+        int got = op1f_read(&op1f_card_loaf, FOLDER, BANK_FILE[k], m, (u32)CACHE * (u32)LOAF_PLACE_BYTES);
+        u32 n = got >= 16 ? (m[6] | m[7] << 8) : 0u;
+        if (got < 16 || rd32b(m) != (u32)BANK_MAGIC || !n || n > (u32)BANK_MOST_BREAKS || (u32)got < 16u + 168u * n) {
+            op1f_log(got == OP1F_NO_FILE ? 3 : 1, LOG_FILE, 26, "loaf: %s not taken (answer %d)", BANK_FILE[k], got);
+            ++prep.bank;
+            return 0;
+        }
+        u32 h = fnv(m, (u32)got);
+        if (h != BANK_HASH[k])
+            op1f_log(2, LOG_FILE, 29, "loaf: %s is not the file this loaf was built with (%08x, built %08x): split all the same", BANK_FILE[k], h,
+                     BANK_HASH[k]);
+        u8* x = index_mem();
+        u8* t = x + INDEX_HEAD + TABLE_ROOM * k;
+        for (u32 c = 0; c < 16u + 168u * n; ++c) t[c] = m[c];
+        u8* e = x + 8 + 12 * k;
+        wr32(e, 0);                                       // (its FNV-1a once each break is written)
+        wr32(e + 4, (u32)got);
+        wr32(e + 8, n);
+        if (!prep.split) {
+            prep.split = 1;
+            prep.ms = now->ms;
+        }
+        prep.bytes = (u32)got;
+        prep.brk = 0;
+        prep.state = P_WRITE;
+        return 0;
+    }
+    case P_WRITE: {
+        if (now->disk) return 0;                          // (the computer has the folders: later)
+        u32 k = prep.bank, j = prep.brk, n = m[6] | m[7] << 8;
+        const u8* slot = m + 16 + 168 * j;
+        u32 len = rd32b(slot + 20), off = rd32b(slot + 24), bytes = (len + 1u) >> 1;
+        char name[12];
+        break_file(name, k + 2u, j);
+        int got = off + bytes <= prep.bytes && bytes <= (u32)LOAF_STAGE_BYTES ? op1f_write(&op1f_card_loaf, FOLDER, name, m + off, bytes)
+                                                                             : OP1F_TOO_LARGE;
+        if (got == OP1F_NOT_NOW) return 0;
+        if (got != (int)bytes) {                          // (the disk full?) this bank left out, and not in the index
+            op1f_log(1, LOG_FILE, 27, "loaf: %s not written (answer %d): the breaks of %s left out", name, got, BANK_FILE[k]);
+            ++prep.failed;
+            ++prep.bank;
+            prep.state = P_READ;
+            return 0;
+        }
+        ++prep.written;
+        if (++prep.brk < n) return 0;
+        wr32(index_mem() + 8 + 12 * k, BANK_HASH[k]);     // whole: in the index as built
+        prep.table_ok[k] = 1;
+        ++prep.bank;
+        prep.state = P_READ;
+        return 0;
+    }
+    case P_SAVE: {
+        if (!prep.split) {                                // (no bank file here: nothing to keep)
+            prep.state = P_DONE;
+            return 1;
+        }
+        int got = op1f_write(&op1f_card_loaf, FOLDER, INDEX_FILE, index_mem(), (u32)LOAF_INDEX_BYTES);
+        if (got == OP1F_NOT_NOW) return 0;
+        op1f_log(got == (int)LOAF_INDEX_BYTES ? 3 : 1, LOG_FILE, 25, "loaf: %u breaks split into files of their own in %u ms, %u failed; %s written (answer %d)",
+                 prep.written, now->ms - prep.ms, prep.failed, INDEX_FILE, got);
+        prep.state = P_DONE;
+        return 1;
+    }
+    default:
+        return 1;
+    }
 }
 
 static void read_bank() {
-    u32 at = 0;
-    bank_at[0] = BANKS[0];
-    for (u32 k = 1; k < 5u; ++k) bank_at[k] = k - 1u < (u32)FILE_KICKS && file_at[k - 1u] ? file_at[k - 1u] : BANKS[k];
-    KICKS = file_at[FILE_KICKS] ? file_at[FILE_KICKS] : KICKS_PACK;
-    for (u32 k = 0; k < 5u; ++k)
-        if (bank_at[k] != 0) at = read_one(bank_at[k], at);
+    u32 at = read_one(BANKS[0], 0, 0);
+    for (u32 k = 0; k < (u32)FILE_BANKS; ++k) {          // each bank in its files, else a pack of breaks still here
+        if (prep.table_ok[k] && ui.memory) at = read_one(index_mem() + INDEX_HEAD + TABLE_ROOM * k, at, k + 2u);
+        else if (BANKS[k + 1]) at = read_one(BANKS[k + 1], at, 0);
+    }
+    if (BANKS[4]) at = read_one(BANKS[4], at, 0);
+    if (!KICKS) KICKS = KICKS_PACK;
     for (u32 i = 0; i < nbreaks; ++i) order[i] = (u8)i;
     for (u32 i = 1; i < nbreaks; ++i) {                   // by tempo, then as the banks have them
         u8 v = order[i];
@@ -743,7 +861,7 @@ static void read_bank() {
     bank_ok = nbreaks != 0;
     for (u32 c = 0; c < (u32)CACHE; ++c) cache_brk[c] = 0xff;
     op1f_log(3, LOG_FILE, 21, "loaf: %u breaks from %u bank(s), the longest %u samples; a cache of %u breaks; kicks %s", nbreaks,
-             banks_found, at, (u32)CACHE, !KICKS ? "none" : file_at[FILE_KICKS] ? "from kicks.bin" : "from loaf kicks.pack");
+             banks_found, at, (u32)CACHE, !KICKS ? "none" : KICKS == KICKS_PACK ? "from loaf kicks.pack" : "from kicks.bin");
 }
 
 static volatile u32 queued_brk = 0xff;                   // the break last asked of the stage (EV_BREAK)
@@ -754,7 +872,7 @@ static u32 kept(u32 brk) {                                 // a break whose plac
 
 // the decoding: a part a frame (PART samples, ~3 ms), the break picked first, then its neighbours by tempo
 enum { PART = 16384 };                                    // (~1 ms a frame: a smaller bite out of the caches the stage runs on)
-static struct { u32 which, place, at; i32 pred, index; u32 busy; } job;
+static struct { u32 which, place, at; i32 pred, index; u32 busy; const u8* src; } job;   // src 0: its file not read yet
 
 static u32 free_place() {                                 // an empty place, else the one wanted longest ago and not kept
     u32 best = 0xff, when = 0xffffffffu;
@@ -771,7 +889,7 @@ static u32 free_place() {                                 // an empty place, els
 }
 
 static void begin_job(u32 i) {
-    if (i >= nbreaks || ready[i] || (job.busy && job.which == i)) return;
+    if (i >= nbreaks || ready[i] || bad[i] || (job.busy && job.which == i)) return;
     if (job.busy) return;                                 // one at a time: the one asked comes next
     u32 c = free_place();
     if (c == 0xff) return;
@@ -785,15 +903,30 @@ static void begin_job(u32 i) {
     job.place = c;
     job.at = 0;
     job.pred = job.index = 0;
+    job.src = adpcm_of[i];
     job.busy = 1;
 }
 
 static void work_job() {
     if (!job.busy || !ui.memory) return;
     Break* k = &breaks[job.which];
+    if (!job.src) {                                       // a break in a file of its own: read, the decoding from the next frame
+        char name[12];
+        break_file(name, file_bank[job.which], file_brk[job.which]);
+        u8* stage = ui.memory + (u32)LOAF_AT_STAGE;
+        int got = op1f_read(&op1f_card_loaf, FOLDER, name, stage, (u32)LOAF_STAGE_BYTES);
+        if (got < (int)((k->len + 1u) >> 1)) {
+            op1f_log(1, LOG_FILE, 33, "loaf: %s (%s) not read (answer %d): left out", name, k->name, got);
+            bad[job.which] = 1;
+            job.busy = 0;
+            return;
+        }
+        job.src = stage;
+        return;
+    }
     i16* pcm = (i16*)(ui.memory + job.place * (u32)LOAF_PLACE_BYTES);
     u32 to = job.at + PART < k->len ? job.at + PART : k->len;
-    adpcm_decode_part(adpcm_of[job.which], pcm, job.at, to, &job.pred, &job.index);
+    adpcm_decode_part(job.src, pcm, job.at, to, &job.pred, &job.index);
     job.at = to;
     if (job.at < k->len) return;
     k->pcm = pcm;                                         // whole: its roles (once), then it may be played
@@ -2093,6 +2226,21 @@ static void paint(void* c, u32 shift) {
     }
 }
 
+// the page before the start: the breaks loaded, or at the first start split into files of their own (some seconds)
+static void paint_preparing(void* c) {
+    op1f_paint_box(c, 0, 0, 480, 224, BLACK);
+    if (!prep.split) {
+        text_at(c, 133, 100, "LOADING THE BREAKS", LIGHT, 2);
+        return;
+    }
+    text_at(c, 61, 84, "FIRST START: FILING THE BREAKS", LIGHT, 2);
+    char t[40];
+    u32 at = put_int(t, 0, (i32)prep.written);
+    at = put(t, at, " OF ");
+    put_int(t, at, (i32)LOAF_SPLIT_TOTAL);
+    text_at(c, 193, 120, t, GREY, 2);
+}
+
 static u32 said_blocks;
 
 extern "C" void loaf_frame(const Op1fFrame* now) OP1F_NAMED("loaf_frame");
@@ -2100,12 +2248,9 @@ extern "C" void loaf_frame(const Op1fFrame* now) {
     if (now->bytes < (u32)FRAME_LEVEL_4) return;
     ++frames_seen;
     if (!ui.started) {
-        if (!read_files(now->ms)) {
+        if (!prepare(now)) {
             if (!ui.stood && op1f_page_stand_in(&op1f_card_loaf, ASK_SEQ, 0)) ui.stood = 1;
-            if (now->page == &op1f_card_loaf && now->canvas != 0) {
-                op1f_paint_box(now->canvas, 0, 0, 480, 224, BLACK);
-                text_at(now->canvas, 133, 100, "LOADING THE BREAKS", LIGHT, 2);
-            }
+            if (now->page == &op1f_card_loaf && now->canvas != 0) paint_preparing(now->canvas);
             return;
         }
         ui.started = 1;
@@ -2114,6 +2259,7 @@ extern "C" void loaf_frame(const Op1fFrame* now) {
         defaults();
         if (bank_ok) load();
         publish();
+        if (ui.memory) ui.ask_brk = 1;                    // (the memory came before the start)
     }
     if (!ui.stood) {
         if (op1f_page_stand_in(&op1f_card_loaf, ASK_SEQ, 0)) ui.stood = 1;

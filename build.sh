@@ -63,18 +63,57 @@ if [ ! -f "$HERE/build/kicks/kicks_ima.bin" ] || [ "$HERE/tools/render_kicks.c" 
     "$HERE/build/render_kicks" "$HERE/build/kicks"
 fi
 # the files the install page puts in loaf's folder with the pack (version 12 on; before, packs of their own): the
-# other breaks, a bank a file, and the kicks. loaf.cpp reads each into a room of the files' memory ask, 32-byte steps
+# other breaks, a bank a file, and the kicks. loaf.cpp reads the kicks whole and splits each bank into a file per break
+# at its first start (the bank read into the cache's places), keeping the slot tables in an index (breaks.idx)
 cp "$HERE/build/bank_2.bin" "$HERE/out/breaks 2.bin"
 cp "$HERE/build/bank_3.bin" "$HERE/out/breaks 3.bin"
 cp "$HERE/build/bank_4.bin" "$HERE/out/breaks 4.bin"
 cp "$HERE/build/kicks/kicks_ima.bin" "$HERE/out/kicks.bin"
-room() { echo $(( ($(wc -c < "$1") + 31) & ~31 )); }
-F2=$(room "$HERE/out/breaks 2.bin"); F3=$(room "$HERE/out/breaks 3.bin"); F4=$(room "$HERE/out/breaks 4.bin")
-FK=$(room "$HERE/out/kicks.bin")
-FILES=$((F2 + F3 + F4 + FK))
-printf '#define LOAF_FILE_2 %su\n#define LOAF_FILE_3 %su\n#define LOAF_FILE_4 %su\n#define LOAF_FILE_KICKS %su\n#define LOAF_FILES_BYTES %su\n' \
-    "$F2" "$F3" "$F4" "$FK" "$FILES" >> "$HERE/build/loaf_config.h"
-sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@FILES@|$FILES|" -e "s|@CYCLES@|$CYCLES|" -e "s|@OUT_CYCLES@|$OUT_CYCLES|" \
+FACTS=$(python3 - "$HERE/out" "$((CACHE * PLACE))" <<'PY'
+import struct, sys
+out, scratch = sys.argv[1], int(sys.argv[2])
+def fnv(b):
+    h = 2166136261
+    for x in b:
+        h = ((h ^ x) * 16777619) & 0xffffffff
+    return h
+stage, total, hashes = 0, 0, []
+for k in (2, 3, 4):
+    b = open("%s/breaks %d.bin" % (out, k), "rb").read()
+    n = struct.unpack_from("<H", b, 6)[0]
+    assert b[:4] == b"CHB1" and 0 < n <= 32, "bank %d: %d breaks" % (k, n)
+    assert len(b) <= scratch, "bank %d (%d bytes) is larger than the cache's places (%d)" % (k, len(b), scratch)
+    for i in range(n):
+        ln, off = struct.unpack_from("<II", b, 16 + 168 * i + 20)
+        assert off + (ln + 1) // 2 <= len(b)
+        stage = max(stage, (ln + 1) // 2)
+    total += n
+    hashes.append("0x%08xu" % fnv(b))
+kicks = open("%s/kicks.bin" % out, "rb").read()
+r = lambda v: (v + 31) & ~31
+print(" ".join(hashes), r(stage), total, r(len(kicks)))
+PY
+)
+read -r H2 H3 H4 STAGE SPLIT_TOTAL KICKS_ROOM <<< "$FACTS"
+INDEX=$(( (64 + 3 * (16 + 168 * 32) + 31) & ~31 ))
+AT_KICKS=$MEMORY
+AT_STAGE=$((AT_KICKS + KICKS_ROOM))
+AT_INDEX=$((AT_STAGE + STAGE))
+MEMORY=$((AT_INDEX + INDEX))
+cat >> "$HERE/build/loaf_config.h" <<CFG
+#define LOAF_HASH_2 $H2
+#define LOAF_HASH_3 $H3
+#define LOAF_HASH_4 $H4
+#define LOAF_SPLIT_TOTAL ${SPLIT_TOTAL}u
+#define LOAF_KICKS_ROOM ${KICKS_ROOM}u
+#define LOAF_STAGE_BYTES ${STAGE}u
+#define LOAF_INDEX_BYTES ${INDEX}u
+#define LOAF_AT_KICKS ${AT_KICKS}u
+#define LOAF_AT_STAGE ${AT_STAGE}u
+#define LOAF_AT_INDEX ${AT_INDEX}u
+CFG
+sed -i '' -e "s/#define LOAF_MEMORY_BYTES [0-9]*u/#define LOAF_MEMORY_BYTES ${MEMORY}u/" "$HERE/build/loaf_config.h"
+sed -e "s|@ROOT@|$HERE|g" -e "s|@VERSION@|$VERSION|" -e "s|@MEMORY@|$MEMORY|" -e "s|@CYCLES@|$CYCLES|" -e "s|@OUT_CYCLES@|$OUT_CYCLES|" \
     "$HERE/pack/recipe.in.json" > "$HERE/build/recipe.json"
 cd "$OF"
 rm -f "$HERE/build/loaf_card.s" "$HERE/out/loaf.pack"
