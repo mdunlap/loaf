@@ -82,7 +82,7 @@ From the left: **R8 R16 R32** (rolls), **REV**, **FRZ** (freeze), **HLF** (half 
 
 | Pad | While held | Its knobs, blue to orange |
 | --- | --- | --- |
-| R8 R16 R32 | Rolls the slice playing (at 1/8, 1/16 and 3/8 to begin with; 3/16 and longer jump back to repeat what just played) | RATE (3/8 to 1/64, triplets), BRK FLT, PITCH a repeat, DECAY |
+| R8 R16 R32 | Rolls the slice playing (at 1/8, 1/16 and 3/8 to begin with; 1/8 and longer jump back to repeat what just played) | RATE (3/8 to 1/64, triplets), BRK FLT, PITCH a repeat, DECAY |
 | REV | Plays backwards | SPEED x0.50 to x2.00, -, -, LATCH |
 | FRZ | Freezes the slice into a loop | LENGTH, PITCH, -, LATCH |
 | HLF | Half speed | SPEED x0.25 to x0.75, -, -, LATCH |
