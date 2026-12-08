@@ -747,6 +747,30 @@ static void roll_catch(Engine& e) {      // a roll asked on a step with no hit o
     e.roll_gain = ONE;
 }
 
+static void look_keep(Engine& e) {      // a step begun: where it plays from, kept for the rolls
+    const Voice* c = &e.v[e.cur];
+    u32 at = (e.look_at + 1u) & 7u;
+    e.look_at = at;
+    e.look_b[at] = c->active && c->slice >= 0 && c->dir > 0 ? c->b : 0;
+    e.look_slice[at] = c->slice;
+    e.look_pos[at] = c->pos;
+}
+
+static void look_forget(Engine& e) {
+    for (u32 i = 0; i < 8u; ++i) e.look_b[i] = 0;
+}
+
+static void roll_back(Engine& e) {      // a roll of 3/16 or longer: from that long ago, at once (the first repeat now)
+    u32 q8 = roll_q8(e, e.roll_pad);
+    if (e.roll_slice < 0 || q8 <= 512u || (q8 & 255u) || ((e.pads_now >> PAD_REV) & 1u)) return;
+    u32 n = q8 >> 8;                     // 3, 4 or 6 steps back: the step n before this one
+    u32 at = (e.look_at + 9u - n) & 7u;
+    if (e.look_b[at] != e.b || !e.b) return;
+    e.roll_slice = e.look_slice[at];
+    e.roll_pos = e.look_pos[at];
+    voice_start(e, e.roll_slice, 0, e.roll_pos, ONE);
+}
+
 static int suppressed(const Engine& e) {   // pads that own the voice: the steps count on, quiet
     u32 rolls = (1u << PAD_R8) | (1u << PAD_R16) | (1u << PAD_R32);
     u32 fz = e.frz_set ? 1u << PAD_FRZ : 0u, ts = 1u << PAD_VNL;
@@ -1000,8 +1024,11 @@ static void on_step(Engine& e) {
         e.roll_slice = -1;
         e.roll_tap = 0;
     }
+    u32 armed = e.roll_arm;
     on_step_in(e);
     if (e.roll_arm) roll_catch(e);
+    if (armed && !e.roll_arm) roll_back(e);
+    look_keep(e);
 }
 
 // ---------------------------------------------------------------- the calls
@@ -1095,6 +1122,7 @@ void run(Engine& e, int on) {
     if (on) {
         e.running = 1;
         e.step = -1;
+        look_forget(e);
         e.phase = 0;
         e.first = 1;                      // the first frame begins step 0
         e.steps_total = 0;
@@ -1179,6 +1207,7 @@ void silence(Engine& e) {
     e.roll_slice = -1;
     e.roll_arm = e.roll_tap = 0;
     e.rat_count = 0;
+    look_forget(e);
     e.sr_slice = -1;
     if (e.pads_now) pads_changed(e, 0);
     e.frz_set = 0;

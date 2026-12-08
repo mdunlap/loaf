@@ -347,6 +347,17 @@ int main(int argc, char** argv) {
         }
         for (u32 k = 0; k < (u32)KEYS; ++k) p.keys[k] = 0;
         set_params(eng, p);
+    } else if (sc == "rollback") {        // R32 at 3/8 pressed mid-bar: the first repeat at once, from 6 steps back
+        run(eng, 1);
+        render_frames(bar + sixteenths(5.5));
+        trace_on = 1;
+        printf("  R32 (3/8) pressed at %.1f 16ths\n", (bar + sixteenths(5.5)) / (44100.0 * 60.0 / bpm_now / 4.0));
+        pads(eng, 1u << PAD_R32);
+        render_frames(sixteenths(14));
+        pads(eng, 0);
+        printf("  let go\n");
+        render_frames(sixteenths(2));
+        trace_on = 0;
     } else if (sc == "padset") {          // the held pads' settings at their ends (LOAF BREAKER's padset)
         auto with = [&](int idx, i32 v) { p.ps[idx] = v; set_params(eng, p); };
         auto section = [&](const char* name, u32 mask, u32 frames) {

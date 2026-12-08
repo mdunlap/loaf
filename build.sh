@@ -17,7 +17,7 @@ mkdir -p "$HERE/build" "$HERE/out"
 if [ "${1:-}" = host ]; then
     clang++ -std=c++17 -O2 -Wall -DLOAF_TRACE -o "$HERE/build/loaf_host" "$HERE/host/loaf_host.cpp" "$HERE/src/loaf_engine.cpp"
     mkdir -p "$HERE/build/wav"
-    for s in loop stopped keys pads rolls chaos pattern:1 pattern:3 pattern:19 pattern:27 swap filter; do
+    for s in loop stopped keys pads rolls rollback chaos pattern:1 pattern:3 pattern:19 pattern:27 swap filter; do
         "$HERE/build/loaf_host" "$HERE/build/bank44.bin" "$HERE/build/wav/${s/:/_}.wav" "$s" 10 | tail -1
     done
     python3 "$HERE/tools/check_host.py" "$HERE/build/bank44.bin" "$HERE/build/wav"
