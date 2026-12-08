@@ -97,9 +97,9 @@ static inline u32 fade_out_step(u32 amp) { u32 s = ((amp >> 6) * 745u) >> 10; re
 
 void padset_defaults(i32* ps) {           // LOAF BREAKER's
     for (u32 i = 0; i < (u32)PS_N; ++i) ps[i] = 0;
-    ps[PS_ROLL_DIV0] = 1;                 // 1/8, 1/16, 1/32
+    ps[PS_ROLL_DIV0] = 1;                 // 1/8, 1/16, 3/8
     ps[PS_ROLL_DIV1] = 2;
-    ps[PS_ROLL_DIV2] = 3;
+    ps[PS_ROLL_DIV2] = 8;
     ps[PS_REV_SPEED] = 100;
     ps[PS_HALF_SPEED] = 50;
     ps[PS_STOP] = 2;                      // a beat down

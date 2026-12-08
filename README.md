@@ -104,7 +104,7 @@ base in N1's 2 MB).
 
 | Pad held | K1 (blue) | K2 (ochre) | K3 (grey) | K4 (red) |
 | --- | --- | --- | --- | --- |
-| R8 / R16 / R32 | RATE (3/8 … 1/64, the triplets last) | BRK FLT | PITCH (a step a repeat) | DECAY (each repeat quieter) |
+| R8 / R16 / R32 | RATE (3/8 … 1/64, the triplets last; they start at 1/8, 1/16, 3/8) | BRK FLT | PITCH (a step a repeat) | DECAY (each repeat quieter) |
 | REV | SPEED (x0.50–x2.00) | | | LATCH |
 | FRZ | LENGTH (SLICE, 1/2, 1/4, 1/8) | PITCH | | LATCH |
 | HLF | SPEED (x0.25–x0.75) | | | LATCH |

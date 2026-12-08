@@ -339,9 +339,9 @@ int main(int argc, char** argv) {
     printf("start: frame %u (started %u), %u breaks from %u bank(s), %u kicks, banks in files %u %u %u, %u written (%u bytes), %u split\n",
            frames_seen, ui.started, nbreaks, banks_found, kick_count(), prep.table_ok[0], prep.table_ok[1], prep.table_ok[2], writes,
            written_bytes, prep.written);
-    printf("settings: %s, pattern %u, chaos %u, BRK FLT %d, HALF %u, slots %u %u %u %u %u %u %u %u, slot %u; FLT TARGET %d RESO %d; SHRED %08x; keys of TAPE 140: %08x %08x\n",
+    printf("settings: %s, pattern %u, chaos %u, BRK FLT %d, HALF %u, slots %u %u %u %u %u %u %u %u, slot %u; ROLLS %d %d %d; FLT TARGET %d RESO %d; SHRED %08x; keys of TAPE 140: %08x %08x\n",
            breaks[ui.sel].name, ui.p.pattern, ui.p.chaos, ui.p.filter, ui.p.half, ui.slots[0], ui.slots[1], ui.slots[2], ui.slots[3],
-           ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.shred,
+           ui.slots[4], ui.slots[5], ui.slots[6], ui.slots[7], ui.slot_now, ui.p.ps[PS_ROLL_DIV0], ui.p.ps[PS_ROLL_DIV1], ui.p.ps[PS_ROLL_DIV2], ui.p.ps[PS_FLT_TARGET], ui.p.ps[PS_FLT_RESO], ui.p.shred,
            find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][4] : 0u, find_break("TAPE 140") < nbreaks ? keysets[find_break("TAPE 140")][7] : 0u);
     if (getenv("LOAF_OLD_FILE")) {
         u32 on = 0;

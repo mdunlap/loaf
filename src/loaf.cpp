@@ -88,7 +88,7 @@ enum { EV_KEY = 1, EV_BREAK = 2, EV_RUN = 3 };
 // 48 the white keys' loops of the breaks that have some, a record each: the name (3 words), 16 keys (version 4); the
 // kick in words 45-47 (version 5); after the keys' records' room MY 1-16, 28 words each (version 6, written when one
 // holds steps)
-enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 6, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KICK = 45, FILE_KEYS = 48,
+enum { FILE_MAGIC = 0x464f414cu /* "LOAF" */, FILE_VERSION = 7, SLOTS = 8, FILE_PS = 20, FILE_SHRED = 44, FILE_KICK = 45, FILE_KEYS = 48,
        KEY_RECORD = 3 + 16, KEY_RECORDS = 40, FILE_MY = FILE_KEYS + 1 + KEY_RECORDS * KEY_RECORD, MY_RECORD = 28,
        FILE_WORDS = FILE_MY + MY_N * MY_RECORD };
 static_assert(FILE_PS + PS_N <= FILE_SHRED, "the pads' settings fit the file");
@@ -1062,6 +1062,11 @@ static void load() {
     }
     if (ui.file[1] >= 3u && got >= (int)(FILE_PS + PS_N) * 4) {   // version 3: the pads' settings (each held to its range when used)
         for (u32 i = 0; i < (u32)PS_N; ++i) ui.p.ps[i] = (i32)ui.file[FILE_PS + i] - 1000;
+        if (ui.file[1] < 7u) {                            // (before version 7 the rolls were 1/8 1/16 1/32: now 1/8 1/16 3/8)
+            i32 def[PS_N];
+            padset_defaults(def);
+            for (u32 i = 0; i < 3u; ++i) ui.p.ps[PS_ROLL_DIV0 + i] = def[PS_ROLL_DIV0 + i];
+        }
     }
     if (ui.file[1] >= 5u && got >= (int)(FILE_KEYS + 1) * 4) {   // version 5: the kick (each held to its range)
         u32 a = ui.file[FILE_KICK], b2 = ui.file[FILE_KICK + 1], c2 = ui.file[FILE_KICK + 2];
