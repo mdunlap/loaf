@@ -364,6 +364,13 @@ int main(int argc, char** argv) {
         pads(eng, 0);
         printf("  let go\n");
         render_frames(sixteenths(2));
+        render_frames(sixteenths(5.5));
+        printf("  R16 (1/16) pressed at %.1f 16ths\n", (double)frames_done / (44100.0 * 60.0 / bpm_now / 4.0));
+        pads(eng, 1u << PAD_R16);
+        render_frames(sixteenths(4));
+        pads(eng, 0);
+        printf("  let go\n");
+        render_frames(sixteenths(2));
         trace_on = 0;
     } else if (sc == "padset") {          // the held pads' settings at their ends (LOAF BREAKER's padset)
         auto with = [&](int idx, i32 v) { p.ps[idx] = v; set_params(eng, p); };

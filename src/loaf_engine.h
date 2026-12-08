@@ -198,7 +198,7 @@ struct Engine {
     u32 pads_now;
     i32 roll_pad, roll_slice, roll_pos, roll_left, roll_len;
     u32 roll_arm, roll_tap, roll_n;
-    // the last 8 steps as they began (a roll of 1/8 or longer repeats what just played, from at once)
+    // the last 8 steps as they began (a roll of 1/16 or longer repeats what just played, from at once)
     const Break* look_b[8];
     i32 look_slice[8], look_pos[8];
     u32 look_at;
